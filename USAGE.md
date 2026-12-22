@@ -262,16 +262,18 @@ Distinct Codex workspace routing IDs are never merged just because they share
 an email.
 
 **Personal Max and a Team seat can share the same email.** Capture each while
-that subscription is the current Claude login, and pick its plan when asked:
+that subscription is the current Claude login:
 
 ```sh
-./quotahop --capture 'you@example.com'      # choose Max 20×
+./quotahop --capture 'you@example.com'      # saved as Max 20×
 # Switch to your Team subscription using your normal login workflow, then:
-./quotahop --capture 'you@example.com'      # choose Team Premium
+./quotahop --capture 'you@example.com'      # saved as Team Premium
 ```
 
-These create separate rows with separate copied access tokens. Recapturing asks
-which of the two to update. The same token cannot be captured as two
+These create separate rows with separate copied access tokens. The plan comes
+from Claude Code's own login file; when that does not name it, the capture asks
+rather than replacing a row that only shares the email. Once both are saved,
+recapturing by email asks which of the two to update. The same token cannot be captured as two
 subscriptions. If an earlier capture overwrote one, recapture each subscription;
 a replaced token cannot be recovered.
 
@@ -281,11 +283,11 @@ You can also select a saved account by email/name, or supply one for a new accou
 ./quotahop --capture 'you@example.com'
 ```
 
-A new email asks for its plan. If local identity is available, its email
+A new email asks for its plan unless the current login names it. If local identity is available, its email
 takes precedence over a supplied display name; a supplied email that disagrees
 is refused. If identity is missing, your supplied name/email is used as the
-label, or use `--name 'Work account'` with a provider selector. Plan labels for
-Claude remain user-supplied. Capturing into an existing subscription cannot
+label, or use `--name 'Work account'` with a provider selector. `--plan`
+overrides the plan Claude Code's login file names. Capturing into an existing subscription cannot
 change its subscription type.
 
 **Captures copy access tokens only.** A capture never saves or uses a refresh
@@ -297,8 +299,8 @@ after your next normal login to it, or use
 renewable login. A Claude login that Claude Code holds can also become renewable
 without enrollment: see [adopting a CLI login](#claude-renewal-ownership).
 
-Claude reads only `oauthAccount` display fields from its local `.claude.json`
-during capture and checks that the selected access token did not change during
+Claude reads only `oauthAccount` display fields from its local `.claude.json`,
+and the plan label beside the token, during capture and checks that the selected access token did not change during
 the read. Codex extracts display fields from its existing access token's profile
 claims. These are **local display hints, not independently verified identities**;
 Claude metadata can be stale. No profile request, login, refresh, or CLI

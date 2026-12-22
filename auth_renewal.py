@@ -227,6 +227,13 @@ def running(store):
         raise
 
 
+def maintainable(item):
+    """Grants a worker can still act on, including ones cycle() recovers itself."""
+    return (item['state'] in ('ready', 'in_flight', 'cli_owned', 'legacy_hold')
+            # Older versions suspended without a reason; those get fresh retries.
+            or item['state'] == 'suspended' and 'reason' not in item and 'retry' not in item)
+
+
 def ensure_running(store, key):
     """Restart maintenance after a reboot whenever the vault is unlocked.
 
@@ -234,8 +241,7 @@ def ensure_running(store, key):
     their 30-day refresh tokens, so expired access tokens recover once it runs.
     """
     try:
-        if running(store) or explicitly_stopped(store) or not any(i['state'] in ('ready', 'cli_owned', 'legacy_hold')
-                                     for i in records(store, key).values()):
+        if running(store) or explicitly_stopped(store) or not any(maintainable(i) for i in records(store, key).values()):
             return False
         start(store, store.path, key=key)
         return True
@@ -615,7 +621,7 @@ def start(store, data_dir, *, key=None):
                 # through argv, environment, status, or the JSON result.
                 live.unlock_vault(store.read('vault.json'), None, key=key)
             saved = records(store, key)
-            if not any(i['state'] in ('ready', 'cli_owned', 'legacy_hold') for i in saved.values()):
+            if not any(maintainable(i) for i in saved.values()):
                 raise live.LiveError('enrollment_required', 'No grants to maintain. Enroll a subscription with --auth-enroll first.')
             store.delete(STOP)
     read_fd, write_fd = os.pipe()
@@ -682,7 +688,7 @@ def worker(data_dir, key_fd, ready_fd):
                     pass
                 try:
                     result = cycle(store, key)
-                    if not any(row['state'] in ('ready', 'blocked', 'cli_owned', 'legacy_hold') for row in result['accounts']):
+                    if not any(row['state'] in ('ready', 'blocked', 'retrying', 'cli_owned', 'legacy_hold') for row in result['accounts']):
                         break
                 except live.LiveError as exc:
                     if exc.code != 'vault_busy':

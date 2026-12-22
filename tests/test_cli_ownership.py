@@ -119,6 +119,44 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(live.load_vault(self.store)["max-a"]["access_token"], "FAKE-A-ACCESS-2")
         self.renew.assert_not_called()
 
+    def rotate_during_target_check(self, value):
+        """Claude Code renews its own login while the switch reads the target's profile."""
+        def request(method, url, token):
+            if "-B-" in token:
+                self.write_cli(value)
+            return profile_for(token)
+        self.profile.side_effect = request
+
+    def switch_to_b(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = app.main(["--data-dir", str(Path(self.tmp.name) / "tool"), "--json", "--switch", "max-b"])
+        self.assertNotIn("FAKE-", out.getvalue() + err.getvalue())
+        return code, out.getvalue() + err.getvalue()
+
+    def test_switch_keeps_a_grant_claude_code_rotated_during_the_switch(self):
+        self.install("cli_owned", oauth("a", 1))
+        self.write_cli(oauth("a", 1))
+        self.rotate_during_target_check(oauth("a", 2))
+        code, text = self.switch_to_b()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.cli()["refreshToken"], "FAKE-B-REFRESH-1")
+        item = self.records()["max-a"]
+        self.assertEqual((item["state"], item["auth"]["claudeAiOauth"]["refreshToken"]), ("ready", "FAKE-A-REFRESH-2"))
+        self.assertEqual(live.load_vault(self.store)["max-a"]["access_token"], "FAKE-A-ACCESS-2")
+
+    def test_switch_refuses_when_a_login_changed_mid_switch_cannot_be_matched(self):
+        self.install("cli_owned", oauth("a", 1))
+        self.write_cli(oauth("a", 1))
+        self.rotate_during_target_check(oauth("c", 1))  # Unknown to the fake profile endpoint.
+        code, text = self.switch_to_b()
+        self.assertNotEqual(code, 0)
+        self.assertIn("retry the switch", text)
+        self.assertEqual(self.cli()["refreshToken"], "FAKE-C-REFRESH-1")
+        self.assertEqual({k: (v["state"], v["auth"]["claudeAiOauth"]["refreshToken"]) for k, v in self.records().items()},
+                         {"max-a": ("cli_owned", "FAKE-A-REFRESH-1"), "max-b": ("ready", "FAKE-B-REFRESH-1")})
+        self.assertEqual([p.name for p in self.claude.iterdir()], [".credentials.json"])  # Locks released.
+
     def test_switch_returns_outgoing_grant_to_quotahop_renewal(self):
         self.install("cli_owned", oauth("a", 1))
         self.write_cli(oauth("a", 2))

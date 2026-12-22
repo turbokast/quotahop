@@ -216,12 +216,13 @@ class JsonFile:
 
 
 @contextmanager
-def locks(credentials, metadata):
+def locks(credentials, metadata, before_write=lambda: None):
     # Same mkdir-based locks used by Claude Code (2.1.296-2.1.300): refresh
     # locks first, then the storage write lock, matching Claude's own order.
     # Never remove somebody else's lock or attempt stale-lock recovery.
     import cli_ownership
     with cli_ownership.refresh_locks(credentials.path.parent):
+        before_write()
         with _write_locks(credentials, metadata) as guard:
             yield guard
 
@@ -330,7 +331,12 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
         entries, key, salt = (live.unlock_vault(envelope, None, key=vault_key) if vault_key is not None
                               else live.unlock_cached(store, envelope))
         import cli_ownership
+        outgoing = None
         if not dry_run and not undo:
+            try:
+                outgoing = cli_ownership.read_cli()[0]
+            except (live.LiveError, OSError, ValueError):
+                pass  # The checks under the locks below report unsafe files.
             # Record which account the CLI holds and its latest grant, so it can
             # be taken back after the switch. Network-free when already known.
             cli_ownership.sync(store, key, force=True)
@@ -386,7 +392,19 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
             stack.callback(credentials.close)
             metadata = JsonFile(metadata_path)
             stack.callback(metadata.close)
-            guard = stack.enter_context(locks(credentials, metadata)) if not dry_run else lambda: None
+
+            def mirror_outgoing():
+                # Claude Code may have rotated its grant since the sync above. It
+                # cannot any more, so save the grant this switch is replacing.
+                current = live.json_object(credentials.read()[0]).get("claudeAiOauth")
+                if (outgoing is None or not isinstance(current, dict)
+                        or current.get("refreshToken") == outgoing.get("refreshToken")):
+                    return
+                if cli_ownership.sync(store, key, force=True) is None and any(
+                        item['state'] == 'cli_owned' for item in auth_renewal.records(store, key).values()):
+                    fail("Claude Code changed its login during the switch and the new copy could not be matched to a saved subscription. No authentication changed; retry the switch.")
+            guard = (stack.enter_context(locks(credentials, metadata, lambda: None if undo else mirror_outgoing()))
+                     if not dry_run else lambda: None)
             before_creds, before_meta = credentials.read()[0], metadata.read()[0]
             current = live.json_object(before_creds)
             config = live.json_object(before_meta)

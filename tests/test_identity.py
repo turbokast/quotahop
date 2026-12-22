@@ -255,6 +255,61 @@ class CaptureIdentityTests(unittest.TestCase):
         self.assertEqual([(a["id"], a["plan"]) for a in accounts if a["name"] == EMAIL],
                          [("max-1", "max_20x"), ("team-1", "team_premium")])
 
+    def sign_in(self, token, kind=None, email=EMAIL):
+        value = {"accessToken": token, **({"subscriptionType": kind} if kind else {})}
+        self.source.write_text(json.dumps({"claudeAiOauth": value}))
+        self.metadata.write_text(json.dumps({"oauthAccount": {"emailAddress": email}}))
+
+    def saved_state(self):
+        return self.store.read("vault.json"), self.store.read("accounts.json")
+
+    def test_email_added_before_capture_refuses_another_login(self):
+        self.assertEqual(self.cli("--add", "alice@example.test", "--plan", "max_20x")[0], 0)
+        row = next(a for a in self.store.read("accounts.json")["accounts"] if a["name"] == "alice@example.test")
+        before = self.store.read("accounts.json")
+        for kind in ("max", None):
+            self.sign_in(TOKEN + "-BOB", kind, "bob@example.test")
+            for selector in ("alice@example.test", row["id"]):
+                with self.subTest(kind=kind, selector=selector):
+                    code, out = self.cli("--capture", selector, "--credential-file", str(self.source), "--json")
+                    self.assertEqual(code, 2, out)
+                    self.assertFalse((self.root / "data/vault.json").exists())
+                    self.assertEqual(self.store.read("accounts.json"), before)
+        self.sign_in(TOKEN, "max", "alice@example.test")
+        code, out = self.cli("--capture", "alice@example.test", "--credential-file", str(self.source), "--json")
+        self.assertEqual((code, json.loads(out)["account_id"]), (0, row["id"]))
+
+    def test_team_login_never_replaces_the_same_emails_max_capture(self):
+        for selector in ("claude", EMAIL):
+            with self.subTest(selector):
+                self.sign_in(TOKEN, "max")
+                self.assertEqual(self.cli("--capture", "claude", "--plan", "max_20x", "--credential-file", str(self.source))[0], 0)
+                self.sign_in(TOKEN + "-TEAM", "team")
+                code, out = self.cli("--capture", selector, "--credential-file", str(self.source), "--json")
+                self.assertEqual((code, json.loads(out)["account_id"]), (0, "team-1"))
+                entries, _, _ = live.unlock_vault(self.store.read("vault.json"), PASSWORD)
+                self.assertEqual({k: v["access_token"] for k, v in entries.items()},
+                                 {"max-1": TOKEN, "team-1": TOKEN + "-TEAM"})
+                self.assertFalse(any("plan_hint" in entry for entry in entries.values()))
+                live.remove_account(self.store, "team-1")
+                self.store.write("accounts.json", {"accounts": self.accounts}, replace=True)
+        self.sign_in(TOKEN + "-TEAM", "team")
+        before = self.saved_state()
+        self.assertEqual(self.cli("--capture", "max-1", "--credential-file", str(self.source))[0], 2)
+        self.assertEqual(self.saved_state(), before)
+
+    def test_new_token_without_a_plan_label_asks_before_replacing_an_email_match(self):
+        self.sign_in(TOKEN, "max")
+        self.assertEqual(self.cli("--capture", "claude", "--plan", "max_20x", "--credential-file", str(self.source))[0], 0)
+        self.sign_in(TOKEN + "-NEW")
+        before = self.saved_state()
+        for selector in ("claude", EMAIL):
+            code, out = self.cli("--capture", selector, "--credential-file", str(self.source), "--json")
+            self.assertEqual(code, 2)
+            self.assertIn("Which plan", out)
+            self.assertEqual(self.saved_state(), before)
+        self.assertEqual(self.cli("--capture", EMAIL, "--plan", "max_20x", "--credential-file", str(self.source))[0], 0)
+
     def test_generated_ids_include_subscription_type_without_template_slots(self):
         self.store.write("accounts.json", {"accounts": []}, replace=True)
         ids = []

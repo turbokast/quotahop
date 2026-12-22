@@ -985,7 +985,9 @@ def capture_account(store, accounts, selector, plan, args):
         raise UsageError("Plan does not match the selected provider.")
     if account.get("source") == "cli_current":
         raise UsageError("This row reads the current Muse CLI login automatically; capture is unnecessary. Remove source from its configuration to use a portal capture instead.")
-    target = account.get("id", selector)
+    # Keep a Claude email as typed: choose() then checks it against the current
+    # login and can tell the email's Max plan from its Team seat.
+    target = selector if provider == "claude" and not plan and account.get("id") != selector else account.get("id", selector)
     if provider == "muse_code":
         if args.credential_file:
             raise UsageError("Muse uses a portal cookie entered privately, not a CLI credential file.")

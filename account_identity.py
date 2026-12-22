@@ -136,11 +136,15 @@ def same_login(left, right, provider):
     return bool(a and b and a.casefold() == b.casefold())
 
 
-def choose(accounts, entries, selector, provider, entry, plan=None, name=None):
-    """Resolve a named capture to stable storage IDs without guessing a seat."""
+def choose(accounts, entries, selector, provider, entry, plan=None, name=None, plan_hint=None):
+    """Resolve a named capture to stable storage IDs without guessing a seat.
+
+    plan_hint is the plan the CLI's own login file names; an explicit plan wins.
+    """
     from claude_usage import UsageError, PROVIDERS, validate_accounts, clean_text
     aliases = {"claude", "codex", "muse"}
     exact = [a for a in accounts if a["id"] == selector]
+    plan = plan or plan_hint
     if exact and plan and exact[0]["plan"] != plan:
         raise UsageError("Selected account has a different subscription type. Capture by email to choose or add the right subscription.")
     scope = plan or (exact[0]["plan"] if exact else None)
@@ -171,6 +175,17 @@ def choose(accounts, entries, selector, provider, entry, plan=None, name=None):
         if ((old_email and new_email and old_email.casefold() != new_email.casefold())
                 or (provider == "codex" and previous.get("account_id") != entry.get("account_id"))):
             raise UsageError("This capture would replace a different saved account. Use the current account's email/name instead.")
+        if (provider == "claude" and plan is None and not exact
+                and previous.get("access_token") != entry.get("access_token")):
+            # One email can hold a Max plan and a Team seat, so an email match
+            # alone cannot say which of them this new token belongs to.
+            import account_picker
+            raise account_picker.PlanNeeded(["max_20x", "team_premium"], "Which plan is the current Claude login?")
+    # A row added by email but not captured yet still belongs to that email.
+    named_email = extract(email=account.get("name")).get("email")
+    if (named_email and not saved(previous).get("email") and identity.get("email")
+            and named_email.casefold() != identity["email"].casefold()):
+        raise UsageError("The selected account's email differs from the current login's local identity. Nothing saved.")
     chosen_name = label(identity) or name or (selector if selector not in aliases and not exact else None) or account.get("name")
     if not chosen_name:
         raise UsageError("No account email is available locally. Capture by email instead, or supply --name.")

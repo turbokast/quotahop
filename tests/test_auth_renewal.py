@@ -332,6 +332,53 @@ class RenewalTests(unittest.TestCase):
         self.assertEqual(os.environ, before)
         self.assertEqual(renewal.records(self.store, KEY)['codex-1']['auth'], self.auth)
 
+    def run_worker(self, cycles):
+        """The real worker loop in this process, stopped after a few cycles."""
+        real, seen = renewal.cycle, []
+
+        def counted(store, key):
+            seen.append(real(store, key))
+            if len(seen) == cycles:
+                store.write(renewal.STOP, {'requested_at': time.time()}, replace=True)
+            return seen[-1]
+        key_read, key_write = os.pipe()
+        ready_read, ready_write = os.pipe()
+        os.write(key_write, KEY)
+        os.close(key_write)
+        self.addCleanup(os.close, ready_read)
+        with patch.object(renewal, 'cycle', side_effect=counted), patch('auth_renewal.time.sleep'), \
+             patch('auth_renewal.signal.signal'), patch('auth_renewal.resource.setrlimit'), \
+             patch('auth_renewal.ctypes.CDLL') as libc:
+            libc.return_value.prctl.return_value = 0
+            self.assertEqual(renewal.worker(self.path, key_read, ready_write), 0)
+        return seen
+
+    def test_worker_keeps_going_while_its_only_login_is_retrying(self):
+        self.save()
+        with patch.object(native, 'perform', side_effect=live.LiveError('auth_timeout', 'x')):
+            seen = self.run_worker(3)
+        self.assertEqual(len(seen), 3)
+        row = next(r for r in seen[-1]['accounts'] if r['id'] == 'codex-1')
+        self.assertEqual(row['state'], 'retrying')
+
+    def test_worker_starts_for_grants_it_can_recover_only(self):
+        for changes, starts in (({'state': 'in_flight'}, True),
+                                ({'state': 'suspended'}, True),  # Older version: no reason recorded.
+                                ({'state': 'suspended', 'reason': 'refresh_refused'}, False),
+                                ({'state': 'reauth_required'}, False)):
+            self.save({'codex-1': {**record(self.auth, self.entry), **changes}})
+            with self.subTest(changes), patch('auth_renewal.subprocess.Popen', side_effect=OSError('spawned')):
+                if starts:
+                    with self.assertRaisesRegex(OSError, 'spawned'):
+                        renewal.start(self.store, self.path, key=KEY)
+                else:
+                    with self.assertRaises(live.LiveError) as caught:
+                        renewal.start(self.store, self.path, key=KEY)
+                    self.assertEqual(caught.exception.code, 'enrollment_required')
+            with self.subTest(changes), patch.object(renewal, 'start') as start:
+                self.assertEqual(renewal.ensure_running(self.store, KEY), starts)
+                self.assertEqual(start.called, starts)
+
     def test_enrollment_starts_real_worker_once_and_reuses_unlocked_key(self):
         fresh, entry = fake_pair('independent')
         with patch.object(native, 'perform', return_value=(fresh, entry)), \
