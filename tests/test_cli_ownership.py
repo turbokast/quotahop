@@ -233,7 +233,7 @@ class OwnershipTests(unittest.TestCase):
         code, text = self.switch_to_b()
         self.assertNotEqual(code, 0, text)
         self.assertIn("--auth-forget", text)
-        self.assertIn(f"({name})", text)
+        self.assertIn(f"({name} --plan max_20x)", text)
         self.assertEqual(files(), before)
 
     def unbind_a(self, identity, name):
@@ -287,6 +287,34 @@ class OwnershipTests(unittest.TestCase):
         renewal.forget(self.store, self.accounts, IDS["a"][1])
         code, text = self.switch_to_b()
         self.assertEqual(code, 0, text)
+
+    def test_switch_refuses_when_an_unbound_subscription_changed_plan(self):
+        self.install("cli_owned", oauth("a", 1))
+        self.unbind_a({"email": IDS["a"][1]}, IDS["a"][1])
+        self.write_cli(oauth("a", 2))
+        self.profile.side_effect = lambda method, url, token: (
+            {**profile_for(token), "organization": {"uuid": ORG, "organization_type": "claude_pro"}}
+            if "-A-" in token else profile_for(token))
+        self.assert_refused(IDS["a"][1])
+
+    def test_refusal_names_only_the_subscription_the_login_can_be(self):
+        # D is held too, but the profile shows the login is A's.
+        self.accounts.append({"id": "max-d", "name": "d@example.test", "plan": "max_20x"})
+        self.store.write("accounts.json", {"accounts": self.accounts}, replace=True)
+        self.install("cli_owned", oauth("a", 1))
+        saved, entries = self.records(), live.load_vault(self.store)
+        entry = {**ownership.entry_for({"claudeAiOauth": oauth("d", 1)}), "claude_identity": {
+            "account_uuid": "00000000-0000-4000-8000-00000000000d", "organization_uuid": ORG}}
+        saved["max-d"] = {**saved["max-a"], "auth": {"claudeAiOauth": oauth("d", 1)}, "entry": entry,
+                          "state": "legacy_hold", "published": renewal.digest(entry)}
+        entries["max-d"] = entry
+        self.store.write(renewal.REGISTRY, renewal.seal(saved, KEY), replace=True)
+        self.store.write("vault.json", live.encrypt_vault(entries, KEY, SALT), replace=True)
+        self.write_cli(oauth("a", 2))
+        self.profile.side_effect = lambda method, url, token: (
+            {**profile_for(token), "organization": {"uuid": ORG, "organization_type": "claude_pro"}}
+            if "-A-" in token else profile_for(token))
+        self.assert_refused(IDS["a"][1])
 
     def test_switch_refuses_when_the_matched_login_cannot_be_saved(self):
         self.install("cli_owned", oauth("a", 1))
