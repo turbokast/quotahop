@@ -144,7 +144,9 @@ def reconcile(store, key, accounts, entries, saved, oauth):
         if item is None or item['state'] != 'ready' or same:
             # Claude Code holds and renews this grant. Mirror its latest copy.
             saved[current] = {'origin': owned_claude.ORIGIN, 'auth': cli_grant, 'entry': entry, 'state': 'cli_owned',
-                              'ownership': 'cli', 'next_at': 0, 'published': auth_renewal.digest(entry), 'updated_at': now}
+                              'ownership': 'cli', 'next_at': 0, 'published': auth_renewal.digest(entry), 'updated_at': now,
+                              # Keep the sign-in warning marker so the mirror never re-notifies.
+                              **({'signin_warned': item['signin_warned']} if item and item.get('signin_warned') else {})}
             entries[current] = entry
         # Otherwise QuotaHop renews its own independent grant for this account.
     return saved, entries, current

@@ -48,7 +48,8 @@ RETRY_DELAYS = (120, 300, 900, 1800, 3600, 3600, 3600, 3600)
 RETRY_CODES = {'auth_timeout', 'auth_rejected', 'auth_protocol', 'auth_expiry', 'interrupted',
                'previously_stopped', 'invalid_credentials', 'invalid_data', 'error'}
 # Definitive stops: retrying the same grant cannot help.
-STOP_REASONS = {'refresh_refused': 'The provider refused the saved refresh token (revoked or used elsewhere), so this login cannot renew. Sign in again with --reauth EMAIL.',
+STOP_REASONS = {'refresh_expired': "This login's sign-in period ended (renewal never extends it), so it cannot renew. Sign in again with --reauth EMAIL.",
+                'refresh_refused': 'The provider refused the saved refresh token (revoked or used elsewhere), so this login cannot renew. Sign in again with --reauth EMAIL.',
                 'account_mismatch': 'Renewal returned a different account or workspace, so nothing was published. Sign in again with --reauth EMAIL.',
                 'vault_changed': "This account's saved login was replaced outside renewal, so renewal stopped to avoid overwriting it. Sign in again with --reauth EMAIL.",
                 'retries_exhausted': 'Renewal failed on every automatic retry. Sign in again with --reauth EMAIL.'}
@@ -76,6 +77,31 @@ def check_network(provider):
             socket.create_connection((host, port), timeout=NETWORK_TIMEOUT).close()
         except OSError:
             raise isolated_auth.PreflightError('network_unavailable', 'Renewal endpoint unreachable; nothing was sent.') from None
+
+
+# Claude grants carry a fixed sign-in end (refreshTokenExpiresAt) that renewal
+# never moves; warn this long before it so the user can sign in again in time.
+SIGNIN_WARN = 3 * 86400
+
+
+def signin_expiry(item):
+    """Epoch seconds when the grant's sign-in ends, or None when unknown."""
+    oauth = (item or {}).get('auth', {}).get('claudeAiOauth') if isinstance((item or {}).get('auth'), dict) else None
+    value = oauth.get('refreshTokenExpiresAt') if isinstance(oauth, dict) else None
+    if type(value) not in (int, float) or value <= 0:
+        return None
+    return value / 1000 if value > 1e11 else value
+
+
+def notify_signin_ending(rows):
+    if not rows:
+        return
+    import desktop_notify
+    from claude_usage import duration
+    parts = [f"{name} in {duration(max(0, ends - time.time()))}" + (' (Claude Code: use /login)' if cli else '')
+             for name, ends, cli in sorted(rows)]
+    desktop_notify.send('QuotaHop sign-in ending soon',
+                        f"Sign-in ends for {', '.join(parts)}. Renewal cannot extend it; sign in again with: quotahop --reauth EMAIL")
 
 
 def notify_suspended(names):
@@ -143,7 +169,7 @@ def records(store, key):
             if (not isinstance(item, dict) or item.get('origin') not in ORIGINS.values()
                     or item.get('state') not in ('ready', 'in_flight', 'suspended', 'reauth_required', 'cli_owned', 'legacy_hold')
                     or set(item) - {'origin', 'auth', 'entry', 'state', 'next_at', 'published', 'updated_at', 'ownership', 'blocked',
-                                    'retry', 'reason'}
+                                    'retry', 'reason', 'signin_warned'}
                     or not {'origin', 'auth', 'entry', 'state', 'next_at', 'published', 'updated_at'} <= set(item)):
                 raise ValueError()
             provider = next(p for p, origin in ORIGINS.items() if origin == item['origin'])
@@ -161,6 +187,8 @@ def records(store, key):
             elif not BACKENDS[provider].matches(item['auth'], item['entry']):
                 raise ValueError()
             if 'ownership' in item and item['ownership'] not in ('private', 'cli'):
+                raise ValueError()
+            if 'signin_warned' in item and type(item['signin_warned']) not in (int, float):
                 raise ValueError()
             if 'blocked' in item and item['blocked'] not in BLOCKED:
                 raise ValueError()
@@ -447,6 +475,7 @@ def public_status(accounts, saved, *, active=False):
         rows.append({'id': account['id'], 'name': account['name'], 'provider': provider, 'state': state, 'mode': mode,
                      'next_at': item['next_at'] if item and state in ('ready', 'blocked', 'retrying') else None,
                      'expires_at': item['entry']['expires_at'] if item else None,
+                     **({'signin_expires_at': signin_expiry(item)} if signin_expiry(item) is not None else {}),
                      **({'attempt': retry['count'], 'attempts': len(RETRY_DELAYS), 'last_error': retry['code'],
                          'failing_since': retry['since']} if retry else {}),
                      **({'reason': item['reason']} if item and state == 'suspended' and item.get('reason') else {}),
@@ -532,6 +561,7 @@ def cycle(store, key, now=None):
         saved = {ident: item for ident, item in saved.items() if ident in valid
                  and item['origin'] == ORIGINS[provider_for(valid[ident])]}
         previous = {ident: item['state'] for ident, item in saved.items()}
+        ending = []
         for ident, item in saved.items():
             try:
                 store.read(STOP)
@@ -546,6 +576,14 @@ def cycle(store, key, now=None):
                 # those grants the same retries; definitive cases stop again below.
                 retry_later(item, 'previously_stopped', now)
                 item['next_at'] = now
+            ends = signin_expiry(item)
+            if ends is not None and item['state'] in ('ready', 'cli_owned'):
+                if ends <= now and item['state'] == 'ready':
+                    # Sending an expired refresh token cannot succeed; stop without sending it.
+                    stop_renewal(item, 'refresh_expired')
+                elif ends - now <= SIGNIN_WARN and item.get('signin_warned') != ends:
+                    item['signin_warned'] = ends
+                    ending.append((valid[ident]['name'] + ' (' + valid[ident]['plan'] + ')', ends, item['state'] == 'cli_owned'))
             if item['state'] != 'ready':
                 continue
             current_digest = digest(entries.get(ident, {}))
@@ -586,7 +624,9 @@ def cycle(store, key, now=None):
                 except Exception as exc:
                     # Provider errors can reflect secrets; persist a fixed code only.
                     if getattr(exc, 'code', None) == 'refresh_refused':
-                        stop_renewal(item, 'refresh_refused')  # definitive: retrying cannot help
+                        # Definitive: retrying cannot help. Name the cause when it is a plain expiry.
+                        ends = signin_expiry(item)
+                        stop_renewal(item, 'refresh_expired' if ends is not None and ends <= time.time() + 60 else 'refresh_refused')
                     else:
                         retry_later(item, getattr(exc, 'code', 'error'), time.time())
                 store.write(REGISTRY, seal(saved, key), replace=True)
@@ -597,6 +637,7 @@ def cycle(store, key, now=None):
                 item['published'] = digest(item['entry'])
         if json.dumps(saved, sort_keys=True) != original_saved:
             store.write(REGISTRY, seal(saved, key), replace=True)
+        notify_signin_ending(ending)
         notify_suspended({valid[ident]['name'] + ' (' + valid[ident]['plan'] + ')' for ident, item in saved.items()
                           if item['state'] in ('suspended', 'reauth_required')
                           and previous.get(ident) not in ('suspended', 'reauth_required')})
@@ -713,6 +754,9 @@ def render_status(value):
                       else ' · renewal due ') + duration(max(0, row['next_at'] - time.time()))
         if row['state'] == 'retrying':
             label += f" (attempt {row['attempt']} of {row['attempts']}, last: {row['last_error'].replace('_', ' ')})"
+        if row.get('signin_expires_at') and row['state'] in ('ready', 'blocked', 'retrying', 'cli_owned'):
+            left = row['signin_expires_at'] - time.time()
+            label += (' · ! sign-in ends in ' if left <= SIGNIN_WARN else ' · sign-in ends in ') + duration(max(0, left))
         elif row['state'] == 'suspended' and row.get('reason'):
             label += f" ({row['reason'].replace('_', ' ')}): quotahop --reauth EMAIL"
         lines.append(f"  {row['name']}: {label}")

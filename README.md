@@ -265,7 +265,8 @@ versions cannot stop renewal. If none verifies, renewal pauses as `blocked`
 (grants intact, retried every 10 minutes) instead of suspending. A renewal that
 falls due while the network is unreachable is also held as `blocked` and retried
 every two minutes, since nothing was sent; a grant that does become `suspended`
-(retries exhausted, or a definitive mismatch) raises a desktop notification. Read-only
+(retries exhausted, sign-in ended, or a definitive mismatch) raises a desktop notification,
+as does a Claude sign-in that ends within three days. Read-only
 capture does not need these binaries. See the
 [renewal guide](USAGE.md#optional-background-authentication-renewal).
 

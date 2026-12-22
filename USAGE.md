@@ -745,9 +745,20 @@ tokens) shows the last observation; a stopped worker does not renew.
 | `legacy_hold` (mode `renewal_hold`) | An older grant with no ownership record, held until the CLI is confirmed to hold a different login. |
 | `retrying` | A renewal failed after it may have reached the provider. The same grant is retried automatically (2, 5, 15, 30 minutes, then hourly; 8 attempts, about 4.6 hours). Status shows the attempt and the last error code. |
 | `in_flight` | A renewal request was sent and not yet recorded. An interrupted one becomes `retrying`. |
-| `suspended` | Renewal stopped and cannot recover on its own: the provider refused the refresh token, so the login was revoked or used elsewhere (`refresh refused`; Claude Code clears both tokens when this happens, so QuotaHop stops at once instead of retrying), every retry failed (`retries exhausted`), the provider returned a different account (`account mismatch`), or the saved login was replaced outside renewal (`vault changed`). |
+| `suspended` | Renewal stopped and cannot recover on its own: the Claude sign-in period ended (`refresh expired`; see below), the provider refused the refresh token, so the login was revoked or used elsewhere (`refresh refused`; Claude Code clears both tokens when this happens, so QuotaHop stops at once instead of retrying), every retry failed (`retries exhausted`), the provider returned a different account (`account mismatch`), or the saved login was replaced outside renewal (`vault changed`). |
 | `reauth_required` | A Muse device sign-in expired. |
 | `needs_enrollment` | No grant is saved for this row. |
+
+### Claude sign-in period
+
+Each Claude sign-in has a fixed end date (`refreshTokenExpiresAt`). Renewing the
+access token never moves it, so every Claude grant, including the one Claude
+Code holds, needs a fresh sign-in before then. Status shows `sign-in ends in …`
+for each Claude row (marked `!` inside three days), and QuotaHop raises one
+desktop notification per grant three days ahead. Run `--reauth EMAIL` (or
+`/login` in Claude Code for the login it holds) before the date. A grant whose
+sign-in has ended is suspended as `refresh expired` without sending its refresh
+token.
 
 ### Recovery and re-enrollment
 

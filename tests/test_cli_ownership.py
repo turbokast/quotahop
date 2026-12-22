@@ -146,6 +146,51 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(self.renew.call_args.args[0]["claudeAiOauth"]["refreshToken"], "FAKE-A-REFRESH-2")
         self.assertEqual(self.records()["max-b"]["state"], "cli_owned")
 
+    def test_expired_sign_in_stops_without_sending_the_refresh_token(self):
+        ended = {**oauth("a", 1), "refreshTokenExpiresAt": int((time.time() - 60) * 1000)}
+        self.install("ready", ended, "ready", oauth("b", 1))
+        with patch("desktop_notify.send") as send:
+            renewal.cycle(self.store, KEY)
+        self.renew.assert_not_called()
+        item = self.records()["max-a"]
+        self.assertEqual((item["state"], item["reason"]), ("suspended", "refresh_expired"))
+        self.assertIn("A@EXAMPLE.TEST".lower(), send.call_args[0][1])
+        rendered = renewal.render_status(renewal.status(self.store, self.accounts))
+        self.assertIn("refresh expired", rendered)
+
+    def test_refusal_names_expiry_only_when_sign_in_has_ended(self):
+        # 30 s left: still sent (not yet ended), but refused because it ends in flight.
+        for offset, reason in ((30, "refresh_expired"), (5 * 86400, "refresh_refused")):
+            self.install("ready", {**oauth("a", 1), "refreshTokenExpiresAt": int((time.time() + offset) * 1000)})
+            saved = self.records()
+            saved["max-a"]["next_at"] = time.time() - 1
+            self.store.write(renewal.REGISTRY, renewal.seal(saved, KEY), replace=True)
+            self.renew.side_effect = live.LiveError("refresh_refused", "fake")
+            self.renew.reset_mock()
+            with patch("desktop_notify.send"):
+                renewal.cycle(self.store, KEY)
+            self.renew.assert_called_once()
+            self.assertEqual(self.records()["max-a"]["reason"], reason)
+
+    def test_sign_in_ending_soon_warns_once_and_shows_in_status(self):
+        soon = {**oauth("a", 1), "refreshTokenExpiresAt": int((time.time() + 2 * 86400) * 1000)}
+        self.install("ready", soon, "cli_owned", {**oauth("b", 1), "refreshTokenExpiresAt": int((time.time() + 86400) * 1000)})
+        self.write_cli({**oauth("b", 1), "refreshTokenExpiresAt": int((time.time() + 86400) * 1000)})
+        with patch("desktop_notify.send") as send:
+            renewal.cycle(self.store, KEY)
+            renewal.cycle(self.store, KEY)  # the CLI mirror is rewritten here; no second warning
+        send.assert_called_once()
+        title, message = send.call_args[0]
+        self.assertIn("sign-in ending", title.lower())
+        self.assertIn(IDS["a"][1], message)
+        self.assertIn("/login", message)
+        self.assertNotIn("FAKE", message)
+        self.renew.assert_not_called()
+        status = renewal.status(self.store, self.accounts)
+        row = next(r for r in status["accounts"] if r["id"] == "max-a")
+        self.assertAlmostEqual(row["signin_expires_at"], time.time() + 2 * 86400, delta=60)
+        self.assertIn("! sign-in ends in", renewal.render_status(status))
+
     def test_manual_login_elsewhere_takes_back_previous_account(self):
         self.install("cli_owned", oauth("a", 1), "suspended", oauth("b", 1))
         self.write_cli(oauth("b", 7))  # User ran /login as B in Claude Code.
