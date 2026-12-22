@@ -113,7 +113,22 @@ def look_up(accounts, entries, saved, oauth):
         return None, False
     matches = [a['id'] for a in claude if a['plan'] == plan and binding in (
         entries.get(a['id'], {}).get('claude_identity'), saved.get(a['id'], {}).get('entry', {}).get('claude_identity'))]
-    return (matches[0], True) if len(matches) == 1 else (None, not matches)
+    if len(matches) == 1:
+        return matches[0], True
+    # An adopted login may have no binding yet. Its email cannot prove a match
+    # (one email can have several organisations), only rule one out.
+    email = str((profile.get('account') or {}).get('email')).casefold()
+    possible = any(
+        saved.get(a['id'], {}).get('state') in ('cli_owned', 'legacy_hold') and a['plan'] == plan
+        and not entries.get(a['id'], {}).get('claude_identity') and not saved[a['id']]['entry'].get('claude_identity')
+        and email in (known_email(a, entries.get(a['id'], {})), known_email(a, saved[a['id']]['entry']))
+        for a in claude)
+    return None, not matches and not possible
+
+
+def known_email(account, entry):
+    import account_identity
+    return (account_identity.saved(entry).get('email') or account['name']).casefold()
 
 
 def mirror_outgoing(store, key):
@@ -128,7 +143,7 @@ def mirror_outgoing(store, key):
     saved = auth_renewal.records(store, key)
     refresh = (oauth or {}).get('refreshToken')
     held = [ident for ident, item in saved.items() if item['auth'].get('claudeAiOauth', {}).get('refreshToken') == refresh]
-    if not refresh or not any(item['state'] == 'cli_owned' for item in saved.values()):
+    if not refresh or not any(item['state'] in ('cli_owned', 'legacy_hold') for item in saved.values()):
         return None
     if held:
         return held[0]
@@ -137,8 +152,9 @@ def mirror_outgoing(store, key):
         entries, _, _ = live.unlock_vault(store.read('vault.json'), None, key=key)
         if not look_up(validate_accounts(store.read('accounts.json')), entries, saved, oauth)[1]:
             raise live.LiveError('login_unmatched', "Claude Code renewed its login and QuotaHop could not check which saved subscription the new copy "
-                                 "belongs to, so switching now could lose it. No authentication changed. Send one message in Claude Code "
-                                 "(or use /login there), then retry the switch.")
+                                 "belongs to, so switching now could lose it. No authentication changed. Send one message in Claude Code, "
+                                 "run quotahop --refresh, then retry the switch. If it still refuses, run --auth-forget EMAIL for the "
+                                 "subscription Claude Code holds, switch, then --reauth EMAIL.")
     return current
 
 

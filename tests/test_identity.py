@@ -320,6 +320,18 @@ class CaptureIdentityTests(unittest.TestCase):
         rows = [a["id"] for a in self.store.read("accounts.json")["accounts"] if a["name"] == EMAIL]
         self.assertEqual(rows, [json.loads(out)["account_id"]])
 
+    def test_codex_capture_fills_the_row_added_for_the_same_email(self):
+        self.assertEqual(self.cli("--add", EMAIL, "--plan", "codex")[0], 0)
+        self.source.write_text(json.dumps({"tokens": {"access_token": codex_token(), "account_id": "workspace-a"}}))
+        self.assertEqual(self.cli("--capture", "codex", "--credential-file", str(self.source))[0], 0)
+        self.assertEqual(sum(a["name"] == EMAIL for a in self.store.read("accounts.json")["accounts"]), 1)
+
+    def test_plan_that_contradicts_the_login_file_is_refused(self):
+        self.sign_in(TOKEN, "team")
+        code, out = self.cli("--capture", "claude", "--plan", "max_20x", "--credential-file", str(self.source), "--json")
+        self.assertEqual(code, 2)
+        self.assertFalse((self.root / "data/vault.json").exists())
+
     def test_new_token_without_a_plan_label_asks_before_replacing_an_email_match(self):
         self.sign_in(TOKEN, "max")
         self.assertEqual(self.cli("--capture", "claude", "--plan", "max_20x", "--credential-file", str(self.source))[0], 0)

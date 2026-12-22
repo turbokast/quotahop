@@ -181,6 +181,38 @@ class OwnershipTests(unittest.TestCase):
         self.assertIn("Claude Code", text)
         self.assertEqual(self.cli()["refreshToken"], "FAKE-A-REFRESH-2")
 
+    def test_switch_refuses_while_an_unbound_or_older_record_may_be_the_login(self):
+        for state, expired in (("cli_owned", False), ("legacy", True)):
+            with self.subTest(state):
+                self.install(state, oauth("a", 1))
+                if state == "cli_owned":
+                    saved, entries = self.records(), live.load_vault(self.store)
+                    del saved["max-a"]["entry"]["claude_identity"], entries["max-a"]["claude_identity"]
+                    self.store.write(renewal.REGISTRY, renewal.seal(saved, KEY), replace=True)
+                    self.store.write("vault.json", live.encrypt_vault(entries, KEY, SALT), replace=True)
+                self.write_cli({**oauth("a", 2), **({"expiresAt": int((time.time() - 60) * 1000)} if expired else {})})
+                code, text = self.switch_to_b()
+                self.assertNotEqual(code, 0)
+                self.assertIn("--auth-forget", text)
+                self.assertEqual(self.cli()["refreshToken"], "FAKE-A-REFRESH-2")
+                # The way out named in the message.
+                renewal.forget(self.store, self.accounts, IDS["a"][1])
+                code, text = self.switch_to_b()
+                self.assertEqual(code, 0, text)
+
+    def test_refresh_lets_a_refused_switch_continue(self):
+        self.install("cli_owned", oauth("a", 1))
+        saved, entries = self.records(), live.load_vault(self.store)
+        del saved["max-a"]["entry"]["claude_identity"], entries["max-a"]["claude_identity"]
+        self.store.write(renewal.REGISTRY, renewal.seal(saved, KEY), replace=True)
+        self.store.write("vault.json", live.encrypt_vault(entries, KEY, SALT), replace=True)
+        self.write_cli(oauth("a", 2))
+        import saved_refresh
+        saved_refresh.refresh(self.store, self.accounts)
+        code, text = self.switch_to_b()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.records()["max-a"]["auth"]["claudeAiOauth"]["refreshToken"], "FAKE-A-REFRESH-2")
+
     def test_switch_away_from_a_login_quotahop_does_not_save_still_works(self):
         self.install("cli_owned", oauth("a", 1))
         self.write_cli(oauth("c", 1))

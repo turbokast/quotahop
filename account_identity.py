@@ -139,7 +139,7 @@ def same_login(left, right, provider):
 def choose(accounts, entries, selector, provider, entry, plan=None, name=None, plan_hint=None):
     """Resolve a named capture to stable storage IDs without guessing a seat.
 
-    plan_hint is the plan the CLI's own login file names; an explicit plan wins.
+    plan_hint is the plan the CLI's own login file names; a different plan is refused.
     """
     from claude_usage import UsageError, PROVIDERS, validate_accounts, clean_text
     aliases = {"claude", "codex", "muse"}
@@ -157,7 +157,7 @@ def choose(accounts, entries, selector, provider, entry, plan=None, name=None, p
     existing = [a for a in accounts if (scope is None or a["plan"] == scope)
                 and a["id"] in entries and same_login(entries[a["id"]], entry, provider)]
     identity = saved(entry)
-    if scope and not matching and not existing and identity.get("email"):
+    if (scope or provider != "claude") and not matching and not existing and identity.get("email"):
         # A row added by email and not captured yet is this login's row.
         existing = [a for a in candidates if a["id"] not in entries and not a.get("source") and PROVIDERS[a["plan"]] == provider
                     and a["name"].casefold() == identity["email"].casefold()]
@@ -179,8 +179,6 @@ def choose(accounts, entries, selector, provider, entry, plan=None, name=None, p
         if ((old_email and new_email and old_email.casefold() != new_email.casefold())
                 or (provider == "codex" and previous.get("account_id") != entry.get("account_id"))):
             raise UsageError("This capture would replace a different saved account. Use the current account's email/name instead.")
-        if plan_hint and account["plan"] != plan_hint:
-            raise UsageError("The current Claude login belongs to the other subscription type; saving it here would replace a different subscription. Nothing saved.")
         if (provider == "claude" and plan is None and not exact
                 and previous.get("access_token") != entry.get("access_token")):
             # One email can hold a Max plan and a Team seat, so an email match
@@ -200,6 +198,8 @@ def choose(accounts, entries, selector, provider, entry, plan=None, name=None, p
     if chosen_plan is None:
         import account_picker
         raise account_picker.PlanNeeded(["max_20x", "team_premium"], "New Claude subscription: which plan is it?")
+    if plan_hint and chosen_plan != plan_hint:
+        raise UsageError("The current Claude login belongs to the other subscription type. Nothing saved.")
     if PROVIDERS[chosen_plan] != provider:
         raise UsageError("Plan does not match the selected provider.")
     if not account:
