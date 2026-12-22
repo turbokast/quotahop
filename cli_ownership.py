@@ -121,9 +121,11 @@ def look_up(accounts, entries, saved, oauth):
 
     def possible(a):
         item, entry = saved.get(a['id'], {}), entries.get(a['id'], {})
-        if (item.get('state') not in ('cli_owned', 'legacy_hold') or a['plan'] != plan
-                or entry.get('claude_identity') or item['entry'].get('claude_identity')):
+        if item.get('state') not in ('cli_owned', 'legacy_hold'):
             return False
+        bound = [e['claude_identity'] for e in (entry, item['entry']) if e.get('claude_identity')]
+        if bound or a['plan'] != plan:
+            return binding in bound  # The same subscription, on a plan that changed since it was saved.
         known = known_emails(a, entry, item['entry'])
         return not email or not known or str(email).casefold() in known
     return None, not matches and not any(possible(a) for a in claude)
@@ -154,14 +156,23 @@ def mirror_outgoing(store, key):
     if held:
         return held[0]
     current = sync(store, key, force=True)
+    accounts = validate_accounts(store.read('accounts.json'))
     if current is None:
         entries, _, _ = live.unlock_vault(store.read('vault.json'), None, key=key)
         # Even a match found only now was not saved by the sync above.
-        if look_up(validate_accounts(store.read('accounts.json')), entries, saved, oauth) != (None, True):
-            raise live.LiveError('login_unmatched', "Claude Code renewed its login and QuotaHop could not check which saved subscription the new copy "
-                                 "belongs to, so switching now could lose it. No authentication changed. Send one message in Claude Code, "
-                                 "run quotahop --refresh, then retry the switch. If it still refuses, run --auth-forget EMAIL for the "
-                                 "subscription Claude Code holds, switch, then --reauth EMAIL.")
+        safe = look_up(accounts, entries, saved, oauth) == (None, True)
+        suspects = [ident for ident, item in saved.items() if item['state'] in ('cli_owned', 'legacy_hold')]
+    else:
+        # Either the new copy was saved, or QuotaHop renews its own separate grant.
+        item = auth_renewal.records(store, key).get(current, {})
+        safe = item.get('state') == 'ready' or item.get('auth', {}).get('claudeAiOauth', {}).get('refreshToken') == refresh
+        suspects = [current]
+    if not safe:
+        names = ' or '.join(a['name'] for a in accounts if a['id'] in suspects)
+        raise live.LiveError('login_unmatched', "Claude Code renewed its login and QuotaHop could not save the new copy under the subscription it "
+                             "belongs to, so switching now could lose it. No authentication changed. Send one message in Claude Code, "
+                             "run quotahop --refresh, then retry the switch. If it still refuses, run --auth-forget for the saved subscription "
+                             f"Claude Code last held ({names}), switch, then sign that one in again with --reauth.")
     return current
 
 

@@ -224,6 +224,18 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertEqual(self.records()["max-a"]["auth"]["claudeAiOauth"]["refreshToken"], "FAKE-A-REFRESH-2")
 
+    def assert_refused(self, name):
+        """The switch fails, names the saved subscription to forget and changes no file."""
+        def files():
+            tool = Path(self.tmp.name) / "tool"
+            return {p: p.read_bytes() for p in (self.creds, self.meta, *tool.glob("*.json"))}
+        before = files()
+        code, text = self.switch_to_b()
+        self.assertNotEqual(code, 0, text)
+        self.assertIn("--auth-forget", text)
+        self.assertIn(f"({name})", text)
+        self.assertEqual(files(), before)
+
     def unbind_a(self, identity, name):
         """A as captured before its account binding was known, with this local identity."""
         saved, entries = self.records(), live.load_vault(self.store)
@@ -240,10 +252,7 @@ class OwnershipTests(unittest.TestCase):
         self.unbind_a({"name": "Work account"}, "Work account")
         self.write_cli(oauth("a", 2))
         for _ in range(2):
-            code, text = self.switch_to_b()
-            self.assertNotEqual(code, 0, text)
-            self.assertIn("--auth-forget", text)
-            self.assertEqual(self.cli()["refreshToken"], "FAKE-A-REFRESH-2")
+            self.assert_refused("Work account")
         # The way out named in the message also takes the label.
         renewal.forget(self.store, self.accounts, "Work account")
         code, text = self.switch_to_b()
@@ -253,6 +262,7 @@ class OwnershipTests(unittest.TestCase):
         self.install("cli_owned", oauth("a", 1))
         self.unbind_a({"name": "Work account"}, "Work account")
         self.write_cli(oauth("a", 2))
+        self.assert_refused("Work account")
         import saved_refresh
         saved_refresh.refresh(self.store, self.accounts)
         code, text = self.switch_to_b()
@@ -265,9 +275,26 @@ class OwnershipTests(unittest.TestCase):
         self.write_cli(oauth("a", 2))
         self.profile.side_effect = lambda method, url, token: (
             {**profile_for(token), "account": {"uuid": IDS["a"][0]}} if "-A-" in token else profile_for(token))
+        self.assert_refused(IDS["a"][1])
+
+    def test_switch_refuses_when_the_same_subscription_changed_plan(self):
+        self.install("cli_owned", oauth("a", 1))
+        self.write_cli(oauth("a", 2))
+        self.profile.side_effect = lambda method, url, token: (
+            {**profile_for(token), "organization": {"uuid": ORG, "organization_type": "claude_pro"}}
+            if "-A-" in token else profile_for(token))
+        self.assert_refused(IDS["a"][1])
+        renewal.forget(self.store, self.accounts, IDS["a"][1])
         code, text = self.switch_to_b()
-        self.assertNotEqual(code, 0, text)
-        self.assertEqual(self.cli()["refreshToken"], "FAKE-A-REFRESH-2")
+        self.assertEqual(code, 0, text)
+
+    def test_switch_refuses_when_the_matched_login_cannot_be_saved(self):
+        self.install("cli_owned", oauth("a", 1))
+        self.write_cli({**oauth("a", 2), "clientId": "not-a-uuid"})
+        self.assert_refused(IDS["a"][1])
+        renewal.forget(self.store, self.accounts, IDS["a"][1])
+        code, text = self.switch_to_b()
+        self.assertEqual(code, 0, text)
 
     def test_switch_still_works_when_the_saved_email_rules_the_login_out(self):
         self.install("cli_owned", oauth("a", 1))
