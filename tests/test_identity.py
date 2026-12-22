@@ -298,6 +298,28 @@ class CaptureIdentityTests(unittest.TestCase):
         self.assertEqual(self.cli("--capture", "max-1", "--credential-file", str(self.source))[0], 2)
         self.assertEqual(self.saved_state(), before)
 
+    def test_both_plans_saved_recapture_follows_the_login_file(self):
+        for kind, token in (("max", TOKEN), ("team", TOKEN + "-TEAM"), ("team", TOKEN + "-TEAM-2")):
+            self.sign_in(token, kind)
+            self.assertEqual(self.cli("--capture", "claude", "--credential-file", str(self.source))[0], 0)
+        self.sign_in(TOKEN + "-TEAM-3", "team")
+        code, out = self.cli("--capture", EMAIL, "--credential-file", str(self.source), "--json")
+        self.assertEqual((code, json.loads(out)["account_id"]), (0, "team-1"))
+        self.sign_in(TOKEN + "-TEAM-4", "team")
+        before = self.saved_state()
+        code, out = self.cli("--capture", EMAIL, "--plan", "max_20x", "--credential-file", str(self.source), "--json")
+        self.assertEqual(code, 2)
+        self.assertIn("other subscription type", out)
+        self.assertEqual(self.saved_state(), before)
+
+    def test_capture_fills_the_row_added_for_the_same_email(self):
+        self.assertEqual(self.cli("--add", EMAIL, "--plan", "max_20x")[0], 0)
+        self.sign_in(TOKEN, "max")
+        code, out = self.cli("--capture", "claude", "--credential-file", str(self.source), "--json")
+        self.assertEqual(code, 0, out)
+        rows = [a["id"] for a in self.store.read("accounts.json")["accounts"] if a["name"] == EMAIL]
+        self.assertEqual(rows, [json.loads(out)["account_id"]])
+
     def test_new_token_without_a_plan_label_asks_before_replacing_an_email_match(self):
         self.sign_in(TOKEN, "max")
         self.assertEqual(self.cli("--capture", "claude", "--plan", "max_20x", "--credential-file", str(self.source))[0], 0)

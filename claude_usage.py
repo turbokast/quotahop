@@ -967,6 +967,16 @@ def capture_account(store, accounts, selector, plan, args):
     if selector not in aliases:
         try:
             account = account_picker.match(accounts, {}, selector, plan)
+        except account_picker.Ambiguous as exc:
+            # The login file says which of an email's Claude plans is signed in.
+            if {PROVIDERS[a["plan"]] for a in exc.candidates} != {"claude"}:
+                raise
+            hint = live_usage.read_access_token((args.credential_file or live_usage.default_source("claude")).expanduser(),
+                                                "claude", include_identity=False, include_plan=True)["plan_hint"]
+            found = [a for a in exc.candidates if a["plan"] == hint]
+            if len(found) != 1:
+                raise
+            account, plan = found[0], hint
         except UsageError:
             # Older vaults can show decoded identity before their plain
             # configuration labels have been renamed by a recapture.

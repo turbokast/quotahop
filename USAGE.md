@@ -265,15 +265,15 @@ an email.
 that subscription is the current Claude login:
 
 ```sh
-./quotahop --capture 'you@example.com'      # saved as Max 20×
+./quotahop --capture claude      # saved as Max 20×
 # Switch to your Team subscription using your normal login workflow, then:
-./quotahop --capture 'you@example.com'      # saved as Team Premium
+./quotahop --capture claude      # saved as Team Premium
 ```
 
 These create separate rows with separate copied access tokens. The plan comes
 from Claude Code's own login file; when that does not name it, the capture asks
-rather than replacing a row that only shares the email. Once both are saved,
-recapturing by email asks which of the two to update. The same token cannot be captured as two
+rather than replacing a row that only shares the email. A capture never
+replaces a saved token of the other plan when the login file names the plan. The same token cannot be captured as two
 subscriptions. If an earlier capture overwrote one, recapture each subscription;
 a replaced token cannot be recovered.
 
@@ -283,11 +283,11 @@ You can also select a saved account by email/name, or supply one for a new accou
 ./quotahop --capture 'you@example.com'
 ```
 
-A new email asks for its plan unless the current login names it. If local identity is available, its email
+A new email asks for its plan. If local identity is available, its email
 takes precedence over a supplied display name; a supplied email that disagrees
 is refused. If identity is missing, your supplied name/email is used as the
-label, or use `--name 'Work account'` with a provider selector. `--plan`
-overrides the plan Claude Code's login file names. Capturing into an existing subscription cannot
+label, or use `--name 'Work account'` with a provider selector. For a
+new row, `--plan` overrides the plan Claude Code's login file names. Capturing into an existing subscription cannot
 change its subscription type.
 
 **Captures copy access tokens only.** A capture never saves or uses a refresh

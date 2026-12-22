@@ -80,8 +80,13 @@ def changed(stamp):
 
 def identify(accounts, entries, saved, oauth):
     """Exact matches only: known token, known refresh token, then server profile."""
+    return look_up(accounts, entries, saved, oauth)[0]
+
+
+def look_up(accounts, entries, saved, oauth):
+    """(account ID or None, certain). An uncertain None may still be a saved account."""
     if not isinstance(oauth, dict) or not isinstance(oauth.get('accessToken'), str):
-        return None
+        return None, False
     claude = [a for a in accounts if a['plan'] in ('max_20x', 'team_premium')]
     token, refresh = oauth['accessToken'], oauth.get('refreshToken')
     for test in (lambda a: entries.get(a['id'], {}).get('access_token') == token
@@ -89,13 +94,13 @@ def identify(accounts, entries, saved, oauth):
                  lambda a: bool(refresh) and saved.get(a['id'], {}).get('auth', {}).get('claudeAiOauth', {}).get('refreshToken') == refresh):
         matches = [a['id'] for a in claude if test(a)]
         if len(matches) == 1:
-            return matches[0]
+            return matches[0], True
     import owned_claude
     if not any(item['origin'] == owned_claude.ORIGIN for item in saved.values()):
-        return None  # Nothing to mirror or take back; avoid a profile request.
+        return None, True  # Nothing to mirror or take back; avoid a profile request.
     expiry = oauth.get('expiresAt')
     if not isinstance(expiry, (int, float)) or expiry / 1000 <= time.time() + 30:
-        return None
+        return None, False
     import claude_switch
     import saved_refresh
     try:
@@ -105,10 +110,36 @@ def identify(accounts, entries, saved, oauth):
         binding = saved_refresh.binding({'accountUuid': (profile.get('account') or {}).get('uuid'),
                                          'organizationUuid': (profile.get('organization') or {}).get('uuid')})
     except (live.LiveError, ValueError, TypeError, KeyError, AttributeError):
-        return None
+        return None, False
     matches = [a['id'] for a in claude if a['plan'] == plan and binding in (
         entries.get(a['id'], {}).get('claude_identity'), saved.get(a['id'], {}).get('entry', {}).get('claude_identity'))]
-    return matches[0] if len(matches) == 1 else None
+    return (matches[0], True) if len(matches) == 1 else (None, not matches)
+
+
+def mirror_outgoing(store, key):
+    """Save the login a switch is about to replace, or refuse the switch.
+
+    Caller holds the vault lock and Claude Code's refresh locks, so the login
+    cannot rotate any more. Returns the saved account that holds it, if any.
+    """
+    import auth_renewal
+    from claude_usage import validate_accounts
+    oauth, _ = read_cli()
+    saved = auth_renewal.records(store, key)
+    refresh = (oauth or {}).get('refreshToken')
+    held = [ident for ident, item in saved.items() if item['auth'].get('claudeAiOauth', {}).get('refreshToken') == refresh]
+    if not refresh or not any(item['state'] == 'cli_owned' for item in saved.values()):
+        return None
+    if held:
+        return held[0]
+    current = sync(store, key, force=True)
+    if current is None:
+        entries, _, _ = live.unlock_vault(store.read('vault.json'), None, key=key)
+        if not look_up(validate_accounts(store.read('accounts.json')), entries, saved, oauth)[1]:
+            raise live.LiveError('login_unmatched', "Claude Code renewed its login and QuotaHop could not check which saved subscription the new copy "
+                                 "belongs to, so switching now could lose it. No authentication changed. Send one message in Claude Code "
+                                 "(or use /login there), then retry the switch.")
+    return current
 
 
 def reconcile(store, key, accounts, entries, saved, oauth):

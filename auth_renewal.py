@@ -544,7 +544,11 @@ def cycle(store, key, now=None):
                 break
             except FileNotFoundError:
                 pass
-            if item['state'] == 'in_flight':
+            if ('ownership' not in item and item['origin'] == owned_claude.ORIGIN and item['state'] != 'legacy_hold'
+                    and maintainable(item)):
+                # Older record: wait until the CLI is confirmed not to hold it.
+                item['state'] = 'legacy_hold'
+            elif item['state'] == 'in_flight':
                 # Interrupted after it may have sent: retry later (see RETRY_DELAYS).
                 retry_later(item, 'interrupted', now)
             elif item['state'] == 'suspended' and 'reason' not in item and 'retry' not in item:

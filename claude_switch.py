@@ -331,12 +331,7 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
         entries, key, salt = (live.unlock_vault(envelope, None, key=vault_key) if vault_key is not None
                               else live.unlock_cached(store, envelope))
         import cli_ownership
-        outgoing = None
         if not dry_run and not undo:
-            try:
-                outgoing = cli_ownership.read_cli()[0]
-            except (live.LiveError, OSError, ValueError):
-                pass  # The checks under the locks below report unsafe files.
             # Record which account the CLI holds and its latest grant, so it can
             # be taken back after the switch. Network-free when already known.
             cli_ownership.sync(store, key, force=True)
@@ -393,18 +388,15 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
             metadata = JsonFile(metadata_path)
             stack.callback(metadata.close)
 
-            def mirror_outgoing():
+            mirrored = None
+
+            def before_write():
                 # Claude Code may have rotated its grant since the sync above. It
                 # cannot any more, so save the grant this switch is replacing.
-                current = live.json_object(credentials.read()[0]).get("claudeAiOauth")
-                if (outgoing is None or not isinstance(current, dict)
-                        or current.get("refreshToken") == outgoing.get("refreshToken")):
-                    return
-                if cli_ownership.sync(store, key, force=True) is None and any(
-                        item['state'] == 'cli_owned' for item in auth_renewal.records(store, key).values()):
-                    fail("Claude Code changed its login during the switch and the new copy could not be matched to a saved subscription. No authentication changed; retry the switch.")
-            guard = (stack.enter_context(locks(credentials, metadata, lambda: None if undo else mirror_outgoing()))
-                     if not dry_run else lambda: None)
+                nonlocal mirrored
+                if not undo:
+                    mirrored = cli_ownership.mirror_outgoing(store, key)
+            guard = stack.enter_context(locks(credentials, metadata, before_write)) if not dry_run else lambda: None
             before_creds, before_meta = credentials.read()[0], metadata.read()[0]
             current = live.json_object(before_creds)
             config = live.json_object(before_meta)
@@ -423,7 +415,9 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
                     item["auth"].get("claudeAiOauth", {}).get("refreshToken") == oauth["refreshToken"]
                     for item in auth_renewal.records(store, key).values()):
                 fail("The previous login is maintained by QuotaHop again; reinstalling this older copy could sign it out. Use --switch EMAIL instead.")
-            if not undo and current["claudeAiOauth"].get("accessToken") == oauth["accessToken"] and handoff is None:
+            # Also when it rotated since the target was read: that copy is now outdated.
+            if (not undo and handoff is None and (current["claudeAiOauth"].get("accessToken") == oauth["accessToken"]
+                                                  or mirrored == selected["id"])):
                 return {"message": "This Claude access token is already selected; no files changed.", "account_name": label, "changed": False, **selection}
             # Preflight replacement before storing backup or touching live files.
             replace_value(before_creds, "claudeAiOauth", oauth)
