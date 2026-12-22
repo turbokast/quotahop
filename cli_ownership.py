@@ -117,18 +117,24 @@ def look_up(accounts, entries, saved, oauth):
         return matches[0], True
     # An adopted login may have no binding yet. Its email cannot prove a match
     # (one email can have several organisations), only rule one out.
-    email = str((profile.get('account') or {}).get('email')).casefold()
-    possible = any(
-        saved.get(a['id'], {}).get('state') in ('cli_owned', 'legacy_hold') and a['plan'] == plan
-        and not entries.get(a['id'], {}).get('claude_identity') and not saved[a['id']]['entry'].get('claude_identity')
-        and email in (known_email(a, entries.get(a['id'], {})), known_email(a, saved[a['id']]['entry']))
-        for a in claude)
-    return None, not matches and not possible
+    email = (profile.get('account') or {}).get('email')
+
+    def possible(a):
+        item, entry = saved.get(a['id'], {}), entries.get(a['id'], {})
+        if (item.get('state') not in ('cli_owned', 'legacy_hold') or a['plan'] != plan
+                or entry.get('claude_identity') or item['entry'].get('claude_identity')):
+            return False
+        known = known_emails(a, entry, item['entry'])
+        return not email or not known or str(email).casefold() in known
+    return None, not matches and not any(possible(a) for a in claude)
 
 
-def known_email(account, entry):
+def known_emails(account, *entries):
+    """Emails this row is known by; empty when it only has a display name."""
     import account_identity
-    return (account_identity.saved(entry).get('email') or account['name']).casefold()
+    found = {account_identity.saved(entry).get('email') for entry in entries}
+    found.add(account_identity.extract(email=account['name']).get('email'))
+    return {email.casefold() for email in found if email}
 
 
 def mirror_outgoing(store, key):
@@ -150,7 +156,8 @@ def mirror_outgoing(store, key):
     current = sync(store, key, force=True)
     if current is None:
         entries, _, _ = live.unlock_vault(store.read('vault.json'), None, key=key)
-        if not look_up(validate_accounts(store.read('accounts.json')), entries, saved, oauth)[1]:
+        # Even a match found only now was not saved by the sync above.
+        if look_up(validate_accounts(store.read('accounts.json')), entries, saved, oauth) != (None, True):
             raise live.LiveError('login_unmatched', "Claude Code renewed its login and QuotaHop could not check which saved subscription the new copy "
                                  "belongs to, so switching now could lose it. No authentication changed. Send one message in Claude Code, "
                                  "run quotahop --refresh, then retry the switch. If it still refuses, run --auth-forget EMAIL for the "

@@ -200,6 +200,85 @@ class OwnershipTests(unittest.TestCase):
                 code, text = self.switch_to_b()
                 self.assertEqual(code, 0, text)
 
+    def test_switch_refuses_when_only_the_second_profile_check_names_the_login(self):
+        # The first check fails, so the renewed copy was never saved.
+        self.install("cli_owned", oauth("a", 1))
+        self.write_cli(oauth("a", 1))
+        calls = []
+
+        def request(method, url, token):
+            if "-B-" in token:
+                self.write_cli(oauth("a", 2))
+            else:
+                calls.append(token)
+                if len(calls) == 1:
+                    raise live.LiveError("network_error", "fake")
+            return profile_for(token)
+        self.profile.side_effect = request
+        code, text = self.switch_to_b()
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertNotEqual(code, 0, text)
+        self.assertIn("retry the switch", text)
+        self.assertEqual(self.cli()["refreshToken"], "FAKE-A-REFRESH-2")
+        code, text = self.switch_to_b()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.records()["max-a"]["auth"]["claudeAiOauth"]["refreshToken"], "FAKE-A-REFRESH-2")
+
+    def unbind_a(self, identity, name):
+        """A as captured before its account binding was known, with this local identity."""
+        saved, entries = self.records(), live.load_vault(self.store)
+        for entry in (saved["max-a"]["entry"], entries["max-a"]):
+            entry.pop("claude_identity", None)
+            entry["identity"] = identity
+        self.accounts[0]["name"] = name
+        self.store.write("accounts.json", {"accounts": self.accounts}, replace=True)
+        self.store.write(renewal.REGISTRY, renewal.seal(saved, KEY), replace=True)
+        self.store.write("vault.json", live.encrypt_vault(entries, KEY, SALT), replace=True)
+
+    def test_switch_refuses_while_a_login_saved_under_a_label_may_be_the_one(self):
+        self.install("cli_owned", oauth("a", 1))
+        self.unbind_a({"name": "Work account"}, "Work account")
+        self.write_cli(oauth("a", 2))
+        for _ in range(2):
+            code, text = self.switch_to_b()
+            self.assertNotEqual(code, 0, text)
+            self.assertIn("--auth-forget", text)
+            self.assertEqual(self.cli()["refreshToken"], "FAKE-A-REFRESH-2")
+        # The way out named in the message also takes the label.
+        renewal.forget(self.store, self.accounts, "Work account")
+        code, text = self.switch_to_b()
+        self.assertEqual(code, 0, text)
+
+    def test_refresh_lets_a_switch_refused_for_a_label_continue(self):
+        self.install("cli_owned", oauth("a", 1))
+        self.unbind_a({"name": "Work account"}, "Work account")
+        self.write_cli(oauth("a", 2))
+        import saved_refresh
+        saved_refresh.refresh(self.store, self.accounts)
+        code, text = self.switch_to_b()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.records()["max-a"]["auth"]["claudeAiOauth"]["refreshToken"], "FAKE-A-REFRESH-2")
+
+    def test_switch_refuses_when_the_profile_names_no_email(self):
+        self.install("cli_owned", oauth("a", 1))
+        self.unbind_a({"email": IDS["a"][1]}, IDS["a"][1])
+        self.write_cli(oauth("a", 2))
+        self.profile.side_effect = lambda method, url, token: (
+            {**profile_for(token), "account": {"uuid": IDS["a"][0]}} if "-A-" in token else profile_for(token))
+        code, text = self.switch_to_b()
+        self.assertNotEqual(code, 0, text)
+        self.assertEqual(self.cli()["refreshToken"], "FAKE-A-REFRESH-2")
+
+    def test_switch_still_works_when_the_saved_email_rules_the_login_out(self):
+        self.install("cli_owned", oauth("a", 1))
+        self.unbind_a({"email": IDS["a"][1]}, "Work account")
+        self.write_cli(oauth("c", 1))
+        self.profile.side_effect = lambda method, url, token: (
+            {**profile_for("FAKE-A-ACCESS"), "account": {"uuid": "00000000-0000-4000-8000-00000000000c", "email": "c@example.test"}}
+            if "-C-" in token else profile_for(token))
+        code, text = self.switch_to_b()
+        self.assertEqual(code, 0, text)
+
     def test_refresh_lets_a_refused_switch_continue(self):
         self.install("cli_owned", oauth("a", 1))
         saved, entries = self.records(), live.load_vault(self.store)

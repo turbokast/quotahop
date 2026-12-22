@@ -534,7 +534,8 @@ login is lost by switching, and sessions may need a moment to adopt the file.
 If Claude Code renewed its login and QuotaHop cannot check whose it is, the switch
 is refused and changes nothing: send one message in Claude Code, run `--refresh`
 and retry. If it still refuses, run `--auth-forget EMAIL` for the subscription
-Claude Code holds, switch, then `--reauth EMAIL`.
+Claude Code holds, switch, then `--reauth EMAIL`. A subscription saved under a
+display name takes that name instead of an email.
 `--dry-run` changes neither ownership nor provider files. A failed switch is
 reconciled on the next sync.
 
