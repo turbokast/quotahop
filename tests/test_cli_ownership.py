@@ -316,6 +316,32 @@ class OwnershipTests(unittest.TestCase):
             if "-A-" in token else profile_for(token))
         self.assert_refused(IDS["a"][1])
 
+    def test_forgetting_a_subscription_saved_twice_clears_the_refusal(self):
+        # A is saved twice; D is also held but is a different subscription.
+        self.accounts += [{"id": "max-a2", "name": "a second", "plan": "max_20x"},
+                          {"id": "max-d", "name": "d@example.test", "plan": "max_20x"}]
+        self.store.write("accounts.json", {"accounts": self.accounts}, replace=True)
+        self.install("cli_owned", oauth("a", 1))
+        saved, entries = self.records(), live.load_vault(self.store)
+        for ident, name, bound in (("max-a2", "x", binding("a")), ("max-d", "d", {
+                "account_uuid": "00000000-0000-4000-8000-00000000000d", "organization_uuid": ORG})):
+            entry = {**ownership.entry_for({"claudeAiOauth": oauth(name, 1)}), "claude_identity": bound}
+            saved[ident] = {**saved["max-a"], "auth": {"claudeAiOauth": oauth(name, 1)}, "entry": entry,
+                            "state": "legacy_hold", "published": renewal.digest(entry)}
+            entries[ident] = entry
+        self.store.write(renewal.REGISTRY, renewal.seal(saved, KEY), replace=True)
+        self.store.write("vault.json", live.encrypt_vault(entries, KEY, SALT), replace=True)
+        self.write_cli(oauth("a", 2))
+        code, text = self.switch_to_b()
+        self.assertNotEqual(code, 0)
+        self.assertIn("a second", text)
+        self.assertNotIn("d@example.test", text)
+        renewal.forget(self.store, self.accounts, IDS["a"][1])
+        renewal.forget(self.store, self.accounts, "a second")
+        code, text = self.switch_to_b()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.records()["max-d"]["auth"]["claudeAiOauth"]["refreshToken"], "FAKE-D-REFRESH-1")
+
     def test_switch_refuses_when_the_matched_login_cannot_be_saved(self):
         self.install("cli_owned", oauth("a", 1))
         self.write_cli({**oauth("a", 2), "clientId": "not-a-uuid"})
