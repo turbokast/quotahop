@@ -262,16 +262,18 @@ Distinct Codex workspace routing IDs are never merged just because they share
 an email.
 
 **Personal Max and a Team seat can share the same email.** Capture each while
-that subscription is the current Claude login, and pick its plan when asked:
+that subscription is the current Claude login:
 
 ```sh
-./quotahop --capture 'you@example.com'      # choose Max 20×
+./quotahop --capture claude      # saved as Max 20×
 # Switch to your Team subscription using your normal login workflow, then:
-./quotahop --capture 'you@example.com'      # choose Team Premium
+./quotahop --capture claude      # saved as Team Premium
 ```
 
-These create separate rows with separate copied access tokens. Recapturing asks
-which of the two to update. The same token cannot be captured as two
+These create separate rows with separate copied access tokens. The plan comes
+from Claude Code's own login file; when that does not name it, the capture asks
+rather than replacing a row that only shares the email. A capture never
+replaces a saved token of the other plan when the login file names the plan. The same token cannot be captured as two
 subscriptions. If an earlier capture overwrote one, recapture each subscription;
 a replaced token cannot be recovered.
 
@@ -284,8 +286,8 @@ You can also select a saved account by email/name, or supply one for a new accou
 A new email asks for its plan. If local identity is available, its email
 takes precedence over a supplied display name; a supplied email that disagrees
 is refused. If identity is missing, your supplied name/email is used as the
-label, or use `--name 'Work account'` with a provider selector. Plan labels for
-Claude remain user-supplied. Capturing into an existing subscription cannot
+label, or use `--name 'Work account'` with a provider selector. `--plan`
+answers the plan question; one that contradicts the login file is refused. Capturing into an existing subscription cannot
 change its subscription type.
 
 **Captures copy access tokens only.** A capture never saves or uses a refresh
@@ -297,8 +299,8 @@ after your next normal login to it, or use
 renewable login. A Claude login that Claude Code holds can also become renewable
 without enrollment: see [adopting a CLI login](#claude-renewal-ownership).
 
-Claude reads only `oauthAccount` display fields from its local `.claude.json`
-during capture and checks that the selected access token did not change during
+Claude reads only `oauthAccount` display fields from its local `.claude.json`,
+and the plan label beside the token, during capture and checks that the selected access token did not change during
 the read. Codex extracts display fields from its existing access token's profile
 claims. These are **local display hints, not independently verified identities**;
 Claude metadata can be stale. No profile request, login, refresh, or CLI
@@ -529,6 +531,10 @@ to QuotaHop's background renewal (`ready`). Claude Code re-reads its credentials
 under the refresh lock and adopts a changed file instead of refreshing, so
 running sessions move to the new login and never refresh the returned grant. No
 login is lost by switching, and sessions may need a moment to adopt the file.
+If Claude Code renewed its login and QuotaHop cannot check whose it is, the switch
+is refused and changes nothing: send one message in Claude Code, run `--refresh`
+and retry. If it still refuses, run `--auth-forget EMAIL` for the subscription
+Claude Code holds, switch, then `--reauth EMAIL`.
 `--dry-run` changes neither ownership nor provider files. A failed switch is
 reconciled on the next sync.
 
@@ -789,7 +795,8 @@ the grant and the reply was lost, the newer grant is already lost, so the old
 one either still works (renewal heals) or is refused (no worse). For Claude, a
 rotated grant the sandboxed CLI saved before a later step failed or timed out is
 kept rather than discarded with the sandbox. Grants stopped by older versions
-after one uncertain outcome get the same retries after upgrading.
+after one uncertain outcome get the same retries after upgrading. Older Claude grants
+with no ownership record wait as `legacy_hold` first.
 
 Before marking a renewal in flight, the worker checks that the provider's
 renewal hosts accept a TCP connection (Claude: `platform.claude.com` and

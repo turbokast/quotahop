@@ -89,7 +89,7 @@ def validate_scopes(value):
     return value
 
 
-def read_access_token(path, provider="claude", *, include_identity=True):
+def read_access_token(path, provider="claude", *, include_identity=True, include_plan=False):
     """O_RDONLY plus O_NOATIME: neither contents nor access time are changed.
 
     Parse only a file explicitly selected by --capture; never search other files,
@@ -145,6 +145,10 @@ def read_access_token(path, provider="claude", *, include_identity=True):
         entry = {"access_token": token, "expires_at": expiry}
         if "scopes" in oauth:
             entry["scopes"] = validate_scopes(oauth["scopes"])
+        if include_plan:
+            # A local label for choosing the row at capture; never saved.
+            kind = oauth.get("subscriptionType")
+            entry["plan_hint"] = {"max": "max_20x", "team": "team_premium"}.get(kind) if isinstance(kind, str) else None
         identity = account_identity.claude(path, token) if include_identity else {}
         if identity:
             entry["identity"] = identity
@@ -344,7 +348,8 @@ def capture(store, ident, source, provider="claude", muse_team=None, *, named=Fa
             import muse_usage
             entry = muse_usage.prepare_capture(muse_team)
         else:
-            entry = read_access_token(source, provider)
+            entry = read_access_token(source, provider, include_plan=provider == "claude")
+        plan_hint = entry.pop("plan_hint", None)
         try:
             envelope = store.read("vault.json")
         except FileNotFoundError:
@@ -359,7 +364,7 @@ def capture(store, ident, source, provider="claude", muse_team=None, *, named=Fa
         if named:
             from claude_usage import validate_accounts
             accounts = validate_accounts(store.read("accounts.json"))
-            selected, updated = account_identity.choose(accounts, entries, ident, provider, entry, plan, name)
+            selected, updated = account_identity.choose(accounts, entries, ident, provider, entry, plan, name, plan_hint)
             ident = selected["id"]
         if any(other != ident and (
                 (provider == "muse_code" and saved.get("provider") == "muse_code"

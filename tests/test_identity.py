@@ -255,6 +255,95 @@ class CaptureIdentityTests(unittest.TestCase):
         self.assertEqual([(a["id"], a["plan"]) for a in accounts if a["name"] == EMAIL],
                          [("max-1", "max_20x"), ("team-1", "team_premium")])
 
+    def sign_in(self, token, kind=None, email=EMAIL):
+        value = {"accessToken": token, **({"subscriptionType": kind} if kind else {})}
+        self.source.write_text(json.dumps({"claudeAiOauth": value}))
+        self.metadata.write_text(json.dumps({"oauthAccount": {"emailAddress": email}}))
+
+    def saved_state(self):
+        return self.store.read("vault.json"), self.store.read("accounts.json")
+
+    def test_email_added_before_capture_refuses_another_login(self):
+        self.assertEqual(self.cli("--add", "alice@example.test", "--plan", "max_20x")[0], 0)
+        row = next(a for a in self.store.read("accounts.json")["accounts"] if a["name"] == "alice@example.test")
+        before = self.store.read("accounts.json")
+        for kind in ("max", None):
+            self.sign_in(TOKEN + "-BOB", kind, "bob@example.test")
+            for selector in ("alice@example.test", row["id"]):
+                with self.subTest(kind=kind, selector=selector):
+                    code, out = self.cli("--capture", selector, "--credential-file", str(self.source), "--json")
+                    self.assertEqual(code, 2, out)
+                    self.assertFalse((self.root / "data/vault.json").exists())
+                    self.assertEqual(self.store.read("accounts.json"), before)
+        self.sign_in(TOKEN, "max", "alice@example.test")
+        code, out = self.cli("--capture", "alice@example.test", "--credential-file", str(self.source), "--json")
+        self.assertEqual((code, json.loads(out)["account_id"]), (0, row["id"]))
+
+    def test_team_login_never_replaces_the_same_emails_max_capture(self):
+        for selector in ("claude", EMAIL):
+            with self.subTest(selector):
+                self.sign_in(TOKEN, "max")
+                self.assertEqual(self.cli("--capture", "claude", "--plan", "max_20x", "--credential-file", str(self.source))[0], 0)
+                self.sign_in(TOKEN + "-TEAM", "team")
+                code, out = self.cli("--capture", selector, "--credential-file", str(self.source), "--json")
+                self.assertEqual((code, json.loads(out)["account_id"]), (0, "team-1"))
+                entries, _, _ = live.unlock_vault(self.store.read("vault.json"), PASSWORD)
+                self.assertEqual({k: v["access_token"] for k, v in entries.items()},
+                                 {"max-1": TOKEN, "team-1": TOKEN + "-TEAM"})
+                self.assertFalse(any("plan_hint" in entry for entry in entries.values()))
+                live.remove_account(self.store, "team-1")
+                self.store.write("accounts.json", {"accounts": self.accounts}, replace=True)
+        self.sign_in(TOKEN + "-TEAM", "team")
+        before = self.saved_state()
+        self.assertEqual(self.cli("--capture", "max-1", "--credential-file", str(self.source))[0], 2)
+        self.assertEqual(self.saved_state(), before)
+
+    def test_both_plans_saved_recapture_follows_the_login_file(self):
+        for kind, token in (("max", TOKEN), ("team", TOKEN + "-TEAM"), ("team", TOKEN + "-TEAM-2")):
+            self.sign_in(token, kind)
+            self.assertEqual(self.cli("--capture", "claude", "--credential-file", str(self.source))[0], 0)
+        self.sign_in(TOKEN + "-TEAM-3", "team")
+        code, out = self.cli("--capture", EMAIL, "--credential-file", str(self.source), "--json")
+        self.assertEqual((code, json.loads(out)["account_id"]), (0, "team-1"))
+        self.sign_in(TOKEN + "-TEAM-4", "team")
+        before = self.saved_state()
+        code, out = self.cli("--capture", EMAIL, "--plan", "max_20x", "--credential-file", str(self.source), "--json")
+        self.assertEqual(code, 2)
+        self.assertIn("other subscription type", out)
+        self.assertEqual(self.saved_state(), before)
+
+    def test_capture_fills_the_row_added_for_the_same_email(self):
+        self.assertEqual(self.cli("--add", EMAIL, "--plan", "max_20x")[0], 0)
+        self.sign_in(TOKEN, "max")
+        code, out = self.cli("--capture", "claude", "--credential-file", str(self.source), "--json")
+        self.assertEqual(code, 0, out)
+        rows = [a["id"] for a in self.store.read("accounts.json")["accounts"] if a["name"] == EMAIL]
+        self.assertEqual(rows, [json.loads(out)["account_id"]])
+
+    def test_codex_capture_fills_the_row_added_for_the_same_email(self):
+        self.assertEqual(self.cli("--add", EMAIL, "--plan", "codex")[0], 0)
+        self.source.write_text(json.dumps({"tokens": {"access_token": codex_token(), "account_id": "workspace-a"}}))
+        self.assertEqual(self.cli("--capture", "codex", "--credential-file", str(self.source))[0], 0)
+        self.assertEqual(sum(a["name"] == EMAIL for a in self.store.read("accounts.json")["accounts"]), 1)
+
+    def test_plan_that_contradicts_the_login_file_is_refused(self):
+        self.sign_in(TOKEN, "team")
+        code, out = self.cli("--capture", "claude", "--plan", "max_20x", "--credential-file", str(self.source), "--json")
+        self.assertEqual(code, 2)
+        self.assertFalse((self.root / "data/vault.json").exists())
+
+    def test_new_token_without_a_plan_label_asks_before_replacing_an_email_match(self):
+        self.sign_in(TOKEN, "max")
+        self.assertEqual(self.cli("--capture", "claude", "--plan", "max_20x", "--credential-file", str(self.source))[0], 0)
+        self.sign_in(TOKEN + "-NEW")
+        before = self.saved_state()
+        for selector in ("claude", EMAIL):
+            code, out = self.cli("--capture", selector, "--credential-file", str(self.source), "--json")
+            self.assertEqual(code, 2)
+            self.assertIn("Which plan", out)
+            self.assertEqual(self.saved_state(), before)
+        self.assertEqual(self.cli("--capture", EMAIL, "--plan", "max_20x", "--credential-file", str(self.source))[0], 0)
+
     def test_generated_ids_include_subscription_type_without_template_slots(self):
         self.store.write("accounts.json", {"accounts": []}, replace=True)
         ids = []

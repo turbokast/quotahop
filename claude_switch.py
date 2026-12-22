@@ -216,12 +216,13 @@ class JsonFile:
 
 
 @contextmanager
-def locks(credentials, metadata):
+def locks(credentials, metadata, before_write=lambda: None):
     # Same mkdir-based locks used by Claude Code (2.1.296-2.1.300): refresh
     # locks first, then the storage write lock, matching Claude's own order.
     # Never remove somebody else's lock or attempt stale-lock recovery.
     import cli_ownership
     with cli_ownership.refresh_locks(credentials.path.parent):
+        before_write()
         with _write_locks(credentials, metadata) as guard:
             yield guard
 
@@ -386,7 +387,16 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
             stack.callback(credentials.close)
             metadata = JsonFile(metadata_path)
             stack.callback(metadata.close)
-            guard = stack.enter_context(locks(credentials, metadata)) if not dry_run else lambda: None
+
+            mirrored = None
+
+            def before_write():
+                # Claude Code may have rotated its grant since the sync above. It
+                # cannot any more, so save the grant this switch is replacing.
+                nonlocal mirrored
+                if not undo:
+                    mirrored = cli_ownership.mirror_outgoing(store, key)
+            guard = stack.enter_context(locks(credentials, metadata, before_write)) if not dry_run else lambda: None
             before_creds, before_meta = credentials.read()[0], metadata.read()[0]
             current = live.json_object(before_creds)
             config = live.json_object(before_meta)
@@ -405,7 +415,9 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
                     item["auth"].get("claudeAiOauth", {}).get("refreshToken") == oauth["refreshToken"]
                     for item in auth_renewal.records(store, key).values()):
                 fail("The previous login is maintained by QuotaHop again; reinstalling this older copy could sign it out. Use --switch EMAIL instead.")
-            if not undo and current["claudeAiOauth"].get("accessToken") == oauth["accessToken"] and handoff is None:
+            # Also when it rotated since the target was read: that copy is now outdated.
+            if (not undo and handoff is None and (current["claudeAiOauth"].get("accessToken") == oauth["accessToken"]
+                                                  or mirrored == selected["id"])):
                 return {"message": "This Claude access token is already selected; no files changed.", "account_name": label, "changed": False, **selection}
             # Preflight replacement before storing backup or touching live files.
             replace_value(before_creds, "claudeAiOauth", oauth)

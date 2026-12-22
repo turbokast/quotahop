@@ -967,6 +967,16 @@ def capture_account(store, accounts, selector, plan, args):
     if selector not in aliases:
         try:
             account = account_picker.match(accounts, {}, selector, plan)
+        except account_picker.Ambiguous as exc:
+            # The login file says which of an email's Claude plans is signed in.
+            if {PROVIDERS[a["plan"]] for a in exc.candidates} != {"claude"}:
+                raise
+            hint = live_usage.read_access_token((args.credential_file or live_usage.default_source("claude")).expanduser(),
+                                                "claude", include_identity=False, include_plan=True)["plan_hint"]
+            found = [a for a in exc.candidates if a["plan"] == hint]
+            if len(found) != 1:
+                raise
+            account, plan = found[0], hint
         except UsageError:
             # Older vaults can show decoded identity before their plain
             # configuration labels have been renamed by a recapture.
@@ -985,7 +995,9 @@ def capture_account(store, accounts, selector, plan, args):
         raise UsageError("Plan does not match the selected provider.")
     if account.get("source") == "cli_current":
         raise UsageError("This row reads the current Muse CLI login automatically; capture is unnecessary. Remove source from its configuration to use a portal capture instead.")
-    target = account.get("id", selector)
+    # Keep a Claude email as typed: choose() then checks it against the current
+    # login and can tell the email's Max plan from its Team seat.
+    target = selector if provider == "claude" and not plan and account.get("id") != selector else account.get("id", selector)
     if provider == "muse_code":
         if args.credential_file:
             raise UsageError("Muse uses a portal cookie entered privately, not a CLI credential file.")

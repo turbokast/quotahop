@@ -119,6 +119,133 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(live.load_vault(self.store)["max-a"]["access_token"], "FAKE-A-ACCESS-2")
         self.renew.assert_not_called()
 
+    def rotate_during_target_check(self, value):
+        """Claude Code renews its own login while the switch reads the target's profile."""
+        def request(method, url, token):
+            if "-B-" in token:
+                self.write_cli(value)
+            return profile_for(token)
+        self.profile.side_effect = request
+
+    def switch_to_b(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = app.main(["--data-dir", str(Path(self.tmp.name) / "tool"), "--json", "--switch", "max-b"])
+        self.assertNotIn("FAKE-", out.getvalue() + err.getvalue())
+        return code, out.getvalue() + err.getvalue()
+
+    def test_switch_keeps_a_grant_claude_code_rotated_during_the_switch(self):
+        self.install("cli_owned", oauth("a", 1))
+        self.write_cli(oauth("a", 1))
+        self.rotate_during_target_check(oauth("a", 2))
+        code, text = self.switch_to_b()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.cli()["refreshToken"], "FAKE-B-REFRESH-1")
+        item = self.records()["max-a"]
+        self.assertEqual((item["state"], item["auth"]["claudeAiOauth"]["refreshToken"]), ("ready", "FAKE-A-REFRESH-2"))
+        self.assertEqual(live.load_vault(self.store)["max-a"]["access_token"], "FAKE-A-ACCESS-2")
+
+    def test_switch_refuses_when_a_login_changed_mid_switch_cannot_be_matched(self):
+        self.install("cli_owned", oauth("a", 1))
+        self.write_cli(oauth("a", 1))
+        self.rotate_during_target_check(oauth("c", 1))  # Unknown to the fake profile endpoint.
+        code, text = self.switch_to_b()
+        self.assertNotEqual(code, 0)
+        self.assertIn("retry the switch", text)
+        self.assertEqual(self.cli()["refreshToken"], "FAKE-C-REFRESH-1")
+        self.assertEqual({k: (v["state"], v["auth"]["claudeAiOauth"]["refreshToken"]) for k, v in self.records().items()},
+                         {"max-a": ("cli_owned", "FAKE-A-REFRESH-1"), "max-b": ("ready", "FAKE-B-REFRESH-1")})
+        self.assertEqual([p.name for p in self.claude.iterdir()], [".credentials.json"])  # Locks released.
+
+    def test_repeated_switch_still_refuses_while_the_login_cannot_be_matched(self):
+        # Nothing changes between the two attempts, so only the saved copy tells.
+        self.install("cli_owned", oauth("a", 1))
+        self.write_cli(oauth("a", 2))
+        self.profile.side_effect = lambda method, url, token: (_ for _ in ()).throw(
+            live.LiveError("rate_limited", "fake")) if "-A-" in token else profile_for(token)
+        for _ in range(2):
+            code, text = self.switch_to_b()
+            self.assertNotEqual(code, 0)
+            self.assertIn("retry the switch", text)
+            self.assertEqual(self.cli()["refreshToken"], "FAKE-A-REFRESH-2")
+        self.profile.side_effect = lambda method, url, token: profile_for(token)
+        code, text = self.switch_to_b()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.records()["max-a"]["auth"]["claudeAiOauth"]["refreshToken"], "FAKE-A-REFRESH-2")
+
+    def test_switch_refuses_to_drop_an_expired_unsaved_copy(self):
+        self.install("cli_owned", oauth("a", 1))
+        self.write_cli({**oauth("a", 2), "expiresAt": int((time.time() - 60) * 1000)})
+        code, text = self.switch_to_b()
+        self.assertNotEqual(code, 0)
+        self.assertIn("Claude Code", text)
+        self.assertEqual(self.cli()["refreshToken"], "FAKE-A-REFRESH-2")
+
+    def test_switch_refuses_while_an_unbound_or_older_record_may_be_the_login(self):
+        for state, expired in (("cli_owned", False), ("legacy", True)):
+            with self.subTest(state):
+                self.install(state, oauth("a", 1))
+                if state == "cli_owned":
+                    saved, entries = self.records(), live.load_vault(self.store)
+                    del saved["max-a"]["entry"]["claude_identity"], entries["max-a"]["claude_identity"]
+                    self.store.write(renewal.REGISTRY, renewal.seal(saved, KEY), replace=True)
+                    self.store.write("vault.json", live.encrypt_vault(entries, KEY, SALT), replace=True)
+                self.write_cli({**oauth("a", 2), **({"expiresAt": int((time.time() - 60) * 1000)} if expired else {})})
+                code, text = self.switch_to_b()
+                self.assertNotEqual(code, 0)
+                self.assertIn("--auth-forget", text)
+                self.assertEqual(self.cli()["refreshToken"], "FAKE-A-REFRESH-2")
+                # The way out named in the message.
+                renewal.forget(self.store, self.accounts, IDS["a"][1])
+                code, text = self.switch_to_b()
+                self.assertEqual(code, 0, text)
+
+    def test_refresh_lets_a_refused_switch_continue(self):
+        self.install("cli_owned", oauth("a", 1))
+        saved, entries = self.records(), live.load_vault(self.store)
+        del saved["max-a"]["entry"]["claude_identity"], entries["max-a"]["claude_identity"]
+        self.store.write(renewal.REGISTRY, renewal.seal(saved, KEY), replace=True)
+        self.store.write("vault.json", live.encrypt_vault(entries, KEY, SALT), replace=True)
+        self.write_cli(oauth("a", 2))
+        import saved_refresh
+        saved_refresh.refresh(self.store, self.accounts)
+        code, text = self.switch_to_b()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.records()["max-a"]["auth"]["claudeAiOauth"]["refreshToken"], "FAKE-A-REFRESH-2")
+
+    def test_switch_away_from_a_login_quotahop_does_not_save_still_works(self):
+        self.install("cli_owned", oauth("a", 1))
+        self.write_cli(oauth("c", 1))
+        self.profile.side_effect = lambda method, url, token: (
+            {**profile_for("FAKE-A-ACCESS"), "account": {"uuid": "00000000-0000-4000-8000-00000000000c", "email": "c@example.test"}}
+            if "-C-" in token else profile_for(token))
+        code, text = self.switch_to_b()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.cli()["refreshToken"], "FAKE-B-REFRESH-1")
+
+    def test_switch_to_the_active_login_never_overwrites_its_rotated_grant(self):
+        self.install("ready", oauth("a", 1), "cli_owned", oauth("b", 1))
+        self.write_cli(oauth("b", 1))
+        self.rotate_during_target_check(oauth("b", 2))
+        code, text = self.switch_to_b()
+        self.assertEqual(code, 0, text)
+        self.assertFalse(json.loads(text)["changed"])
+        self.assertEqual(self.cli()["refreshToken"], "FAKE-B-REFRESH-2")
+        self.assertEqual(self.records()["max-b"]["auth"]["claudeAiOauth"]["refreshToken"], "FAKE-B-REFRESH-2")
+
+    def test_older_stopped_record_waits_for_an_ownership_check(self):
+        for state in ("suspended", "in_flight"):
+            with self.subTest(state):
+                self.install("legacy", oauth("a", 1), "ready", oauth("b", 1))
+                saved = self.records()
+                saved["max-a"].update(state=state, next_at=time.time() - 1)
+                self.store.write(renewal.REGISTRY, renewal.seal(saved, KEY), replace=True)
+                self.write_cli(oauth("c", 1))  # Cannot be matched, so A may still be in use.
+                ownership._seen.clear()
+                renewal.cycle(self.store, KEY)
+                self.renew.assert_not_called()
+                self.assertEqual(self.records()["max-a"]["state"], "legacy_hold")
+
     def test_switch_returns_outgoing_grant_to_quotahop_renewal(self):
         self.install("cli_owned", oauth("a", 1))
         self.write_cli(oauth("a", 2))
