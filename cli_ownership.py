@@ -131,9 +131,9 @@ def look_up(accounts, entries, saved, oauth):
             return False
         known = known_emails(a, entry, item['entry'])
         return not email or not known or str(email).casefold() in known
-    if matches:  # Saved twice. Rows without a renewable copy have nothing to lose or forget.
-        return None, [ident for ident in matches if ident in saved]
-    return None, [a['id'] for a in claude if possible(a)]
+    # Saved twice: rows without a renewable copy have nothing to lose or forget,
+    # and must not hide another held row that may be this login.
+    return None, [a['id'] for a in claude if (a['id'] in matches and a['id'] in saved) or possible(a)]
 
 
 def known_emails(account, *entries):

@@ -342,6 +342,33 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertEqual(self.records()["max-d"]["auth"]["claudeAiOauth"]["refreshToken"], "FAKE-D-REFRESH-1")
 
+    def save_twice_without_renewal(self):
+        """A second and third copy of A that only hold an access token, both bound to A."""
+        self.accounts += [{"id": f"max-a{n}", "name": f"copy {n}", "plan": "max_20x"} for n in (2, 3)]
+        self.store.write("accounts.json", {"accounts": self.accounts}, replace=True)
+        entries = live.load_vault(self.store)
+        for n in (2, 3):
+            entries[f"max-a{n}"] = {**ownership.entry_for({"claudeAiOauth": oauth("x", n)}), "claude_identity": binding("a")}
+        self.store.write("vault.json", live.encrypt_vault(entries, KEY, SALT), replace=True)
+
+    def test_copies_without_renewal_do_not_hide_the_label_that_may_hold_the_login(self):
+        self.install("cli_owned", oauth("a", 1))
+        self.unbind_a({"name": "Work account"}, "Work account")
+        self.save_twice_without_renewal()
+        self.write_cli(oauth("a", 2))
+        self.assert_refused("Work account")
+        renewal.forget(self.store, self.accounts, "Work account")
+        code, text = self.switch_to_b()
+        self.assertEqual(code, 0, text)
+
+    def test_copies_without_renewal_do_not_block_when_the_saved_email_differs(self):
+        self.install("cli_owned", oauth("a", 1))
+        self.unbind_a({"email": "d@example.test"}, "Work account")
+        self.save_twice_without_renewal()
+        self.write_cli(oauth("a", 2))
+        code, text = self.switch_to_b()
+        self.assertEqual(code, 0, text)
+
     def test_switch_refuses_when_the_matched_login_cannot_be_saved(self):
         self.install("cli_owned", oauth("a", 1))
         self.write_cli({**oauth("a", 2), "clientId": "not-a-uuid"})
