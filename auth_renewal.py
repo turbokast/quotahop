@@ -32,6 +32,7 @@ import owned_muse
 AAD = b'cc-usage-owned-auth-v1'
 REGISTRY = 'renewal.json'
 STATUS = 'renewal-status.json'
+STATUS_REFRESH = 60  # seconds an unchanged status may age before its check time is rewritten
 STOP = 'renewal-stop.json'
 LOCK = 'renewal-lock.json'
 BLOCKED_RETRY = 600
@@ -548,6 +549,16 @@ def stop(store, timeout=45):
     return {'message': 'Background renewal stopped; in-memory unlock released.', 'running': False}
 
 
+def status_outdated(store, result):
+    """Skip rewriting an unchanged status: the disk sync would hold the vault lock on every cycle."""
+    try:
+        old = store.read(STATUS)
+        age = result['checked_at'] - old['checked_at']
+        return not 0 <= age < STATUS_REFRESH or {**old, 'checked_at': None} != {**result, 'checked_at': None}
+    except Exception:
+        return True  # Missing, damaged or unreadable: replace it; never end the worker over it.
+
+
 def cycle(store, key, now=None):
     """At most one native auth operation per due account, serialized under lock."""
     from claude_usage import validate_accounts
@@ -652,7 +663,8 @@ def cycle(store, key, now=None):
                           if item['state'] in ('suspended', 'reauth_required')
                           and previous.get(ident) not in ('suspended', 'reauth_required')})
         result = public_status(accounts, saved, active=True)
-        store.write(STATUS, result, replace=True)
+        if status_outdated(store, result):
+            store.write(STATUS, result, replace=True)
         return result
 
 

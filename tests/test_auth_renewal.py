@@ -66,6 +66,37 @@ class RenewalTests(unittest.TestCase):
     def save(self, value=None):
         self.store.write(renewal.REGISTRY, renewal.seal(value or {'codex-1': record(self.auth, self.entry, True)}, KEY), replace=True)
 
+    def test_idle_cycles_rewrite_status_only_when_it_changes_or_ages(self):
+        self.save({'codex-1': record(self.auth, self.entry)})
+        start = time.time()
+
+        def cycle_at(offset):
+            before = os.stat(self.path / renewal.STATUS).st_ino if (self.path / renewal.STATUS).exists() else None
+            with patch.object(renewal.time, 'time', return_value=start + offset):
+                renewal.cycle(self.store, KEY)
+            return os.stat(self.path / renewal.STATUS).st_ino != before
+        self.assertTrue(cycle_at(0))
+        self.assertFalse(cycle_at(5))
+        self.assertFalse(cycle_at(55))
+        self.assertTrue(cycle_at(60))
+        self.assertTrue(cycle_at(30))  # The clock moved back.
+        # Whatever another command wrote is corrected on the next cycle.
+        self.store.write(renewal.STATUS, {**self.store.read(renewal.STATUS), 'operation': 'enrollment'}, replace=True)
+        self.assertTrue(cycle_at(35))
+        self.assertNotIn('operation', self.store.read(renewal.STATUS))
+        for damaged in ('not json', '[]', '{}'):
+            (self.path / renewal.STATUS).write_text(damaged)
+            self.assertTrue(cycle_at(40))
+        (self.path / renewal.STATUS).unlink()
+        (self.path / renewal.STATUS).symlink_to(self.path / 'accounts.json')
+        self.assertTrue(cycle_at(40))
+        self.assertFalse((self.path / renewal.STATUS).is_symlink())
+        (self.path / renewal.STATUS).chmod(0)
+        self.assertTrue(cycle_at(40))
+        self.accounts[-2]['name'] = 'renamed@example.test'
+        self.store.write('accounts.json', {'accounts': self.accounts}, replace=True)
+        self.assertTrue(cycle_at(45))
+
     def test_enrollment_never_reads_or_renews_shared_credentials(self):
         fresh, entry = fake_pair('enrolled')
         with patch.object(native, 'perform', return_value=(fresh, entry)) as call, \
