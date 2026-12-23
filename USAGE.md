@@ -206,7 +206,7 @@ When no alternative is usable, the Next line says why:
 | `No other sub` | Only one subscription is saved for this provider. |
 | `All N expired · re-enroll` | Every alternative's token expired and nothing is renewing them. |
 | `Expired · renewing` | Alternatives are expired but a maintained grant is due to renew. |
-| `Expired · renewal paused` | Renewal is `blocked` (unverified Claude build or missing tool). |
+| `Expired · renewal paused` | Renewal is `blocked` (unverified CLI build, missing tool or no network). |
 | `Throttled · quota unknown` | An alternative's usage check returned HTTP 429. |
 | `Check failed · quota unknown` | An alternative's check failed for another reason. |
 | `N expired · rest unusable` | Some alternatives expired and the rest cannot be used. |
@@ -218,7 +218,7 @@ Warnings at the foot of the summary:
 | Warning | Meaning |
 |---|---|
 | `! Renewal off: quotahop --background start` | The worker is not running. |
-| `! Renewal paused (n): unverified Claude build` | n grants are `blocked`; see [builds](#native-builds-and-sandbox). |
+| `! Renewal paused (n): CLI or network` | n grants are `blocked`; see [builds](#native-builds-and-sandbox). |
 | `~ Renewal retrying (n): automatic` | n grants had a renewal fail part way and are being retried automatically; nothing to do. |
 | `! Renewal stopped (n): quotahop --reauth EMAIL` | n grants are `suspended`; see [recovery](#recovery-and-re-enrollment). |
 | `! CLI sync: …` | Following Claude Code's renewed token failed for a reason that will not resolve itself. |
@@ -747,7 +747,7 @@ tokens) shows the last observation; a stopped worker does not renew.
 | State | Meaning |
 |---|---|
 | `ready` | QuotaHop holds the grant and renews it five minutes before expiry (Muse: expiry tracking). |
-| `blocked` | A `ready` grant is paused because no verified Claude build or required tool is available (retried every 10 minutes), or because the renewal hosts were unreachable (retried every 2 minutes). The refresh token was never sent. |
+| `blocked` | A `ready` grant is paused because no verified Claude build, native Codex program or bubblewrap is available (retried every 10 minutes), or because the renewal hosts were unreachable (retried every 2 minutes). The refresh token was never sent. |
 | `cli_owned` (mode `cli_renewal`) | Claude Code holds and renews it while active; QuotaHop mirrors it and takes it back when the CLI moves on. |
 | `legacy_hold` (mode `renewal_hold`) | An older grant with no ownership record, held until the CLI is confirmed to hold a different login. |
 | `retrying` | A renewal failed after it may have reached the provider. The same grant is retried automatically (2, 5, 15, 30 minutes, then hourly; 8 attempts, about 4.6 hours). Status shows the attempt and the last error code. |

@@ -96,7 +96,6 @@ class RenewalProcessTests(unittest.TestCase):
             self.sign_in({'loginId': 'another', 'success': True}, {'loginId': 'mine', 'success': False}, save=fresh)
         self.assertEqual(caught.exception.code, 'auth_rejected')
 
-    @unittest.expectedFailure  # Known fault, eu9xm5.
     def test_a_grant_codex_already_renewed_survives_a_late_failure(self):
         # The old refresh token is spent once Codex saves the new grant, so
         # dropping the new one with the sandbox would sign the account out.
@@ -123,7 +122,6 @@ class RenewalProcessTests(unittest.TestCase):
             return value
         return receive
 
-    @unittest.expectedFailure  # Known fault, eu9xm5.
     def test_a_field_added_by_a_newer_codex_does_not_cost_the_login(self):
         # Codex updates itself. Its new grant counts even when the file holds more than we know.
         fresh, expected = fake_pair('new')
@@ -157,7 +155,6 @@ class RenewalProcessTests(unittest.TestCase):
 
 
 class MissingToolTests(unittest.TestCase):
-    @unittest.expectedFailure  # Known fault, eu9xm5.
     def test_missing_codex_or_sandbox_pauses_renewal_and_uses_up_no_retry(self):
         # Nothing was started or sent, so the login is still good (as for Claude).
         import isolated_auth

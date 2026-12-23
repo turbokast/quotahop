@@ -345,7 +345,7 @@ def summary_lines(data, width, now, selected_provider=None):
     if data.get("renewal_running") is False:
         result.append(("! Renewal off: quotahop --background start", "high"))
     if renewal["blocked"]:
-        result.append((f"! Renewal paused ({renewal['blocked']}): unverified Claude build", "warn"))
+        result.append((f"! Renewal paused ({renewal['blocked']}): CLI or network", "warn"))
     if renewal["retrying"]:
         result.append((f"~ Renewal retrying ({renewal['retrying']}): automatic", "warn"))
     if renewal["suspended"] or renewal["in_flight"]:

@@ -17,9 +17,12 @@ import tempfile
 import time
 
 import account_identity
+from isolated_auth import PreflightError
 import live_usage as live
 
 METHODS = frozenset({'initialize', 'initialized', 'account/login/start', 'account/read'})
+FIELDS = frozenset({'auth_mode', 'OPENAI_API_KEY', 'tokens', 'last_refresh'})
+TOKENS = frozenset({'id_token', 'access_token', 'refresh_token', 'account_id'})
 CONFIG = 'cli_auth_credentials_store = "file"\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n'
 
 
@@ -35,10 +38,10 @@ def private_read(path):
 def validate_auth(auth):
     if (not isinstance(auth, dict) or auth.get('auth_mode') not in (None, 'chatgpt')
             or auth.get('OPENAI_API_KEY') is not None
-            or set(auth) - {'auth_mode', 'OPENAI_API_KEY', 'tokens', 'last_refresh'}):
+            or set(auth) - FIELDS):
         raise live.LiveError('invalid_auth', 'Expected a managed ChatGPT subscription grant.')
     tokens = auth.get('tokens')
-    if not isinstance(tokens, dict) or set(tokens) != {'id_token', 'access_token', 'refresh_token', 'account_id'}:
+    if not isinstance(tokens, dict) or set(tokens) != TOKENS:
         raise live.LiveError('invalid_auth', 'Unsupported first-party authentication format; content suppressed.')
     for field in ('id_token', 'access_token', 'refresh_token'):
         live.validate_token(tokens.get(field))
@@ -46,16 +49,27 @@ def validate_auth(auth):
     return auth
 
 
+def saved_grant(source):
+    """The grant Codex saved. Codex updates itself, so fields we do not know are
+    left out: refusing the file would discard a grant that is already the only
+    valid one. The known fields are checked as strictly as ever."""
+    auth = private_read(source)
+    known = {k: v for k, v in auth.items() if k in FIELDS}
+    if isinstance(known.get('tokens'), dict):
+        known['tokens'] = {k: v for k, v in known['tokens'].items() if k in TOKENS}
+    return validate_auth(known)
+
+
 def command(context):
     binary = shutil.which('codex')
     bwrap = shutil.which('bwrap')
     if not binary or not bwrap:
-        raise live.LiveError('dependency_missing', 'Isolated renewal requires the native Codex CLI and bubblewrap (apt install bubblewrap).')
+        raise PreflightError('dependency_missing', 'Isolated renewal requires the native Codex CLI and bubblewrap (apt install bubblewrap).')
     binary = Path(binary).resolve(strict=True)
     # No shell/npm/updater wrappers: only the installed native executable.
     with binary.open('rb') as f:
         if f.read(4) != b'\x7fELF':
-            raise live.LiveError('unsupported_cli', 'Put the native Codex executable on PATH; shell wrappers are not supported for renewal.')
+            raise PreflightError('unsupported_cli', 'Put the native Codex executable on PATH; shell wrappers are not supported for renewal.')
     cmd = [bwrap, '--die-with-parent', '--new-session', '--unshare-user', '--unshare-pid',
            '--unshare-ipc', '--unshare-uts', '--cap-drop', 'ALL']
     for path in ('/usr', '/lib', '/lib64'):
@@ -185,8 +199,13 @@ def session(auth=None):
         rpc = None
         try:
             rpc = Rpc(proc)
-            rpc.call('initialize', {'clientInfo': {'name': 'cc_usage_auth', 'version': '1.0'}}, timeout=10)
-            rpc.send('initialized', {}, notification=True)
+            try:
+                rpc.call('initialize', {'clientInfo': {'name': 'cc_usage_auth', 'version': '1.0'}}, timeout=10)
+                rpc.send('initialized', {}, notification=True)
+            except live.LiveError:
+                # If it renewed while starting, let perform() keep that grant.
+                if auth is None or not rotated(source, auth):
+                    raise
             yield rpc, source
         finally:
             if rpc is not None:
@@ -198,8 +217,21 @@ def session(auth=None):
                 except subprocess.TimeoutExpired:
                     proc.kill()
             proc.wait()
-            proc.stdin.close()
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass  # A request the stopped process never read.
             proc.stdout.close()
+
+
+def rotated(source, auth):
+    """True when Codex saved a valid grant newer than the one supplied, for the same workspace."""
+    try:
+        current = saved_grant(source)['tokens']
+    except Exception:
+        return False
+    previous = auth['tokens']
+    return current['access_token'] != previous['access_token'] and current['account_id'] == previous['account_id']
 
 
 def perform(auth=None):
@@ -207,11 +239,19 @@ def perform(auth=None):
         if auth is None:
             rpc.login()
         # Codex itself handles OAuth and rotation. No reimplementation or client ID.
-        result = rpc.call('account/read', {'refreshToken': auth is not None})
-        account = result.get('account')
-        if not isinstance(account, dict) or account.get('type') != 'chatgpt':
-            raise live.LiveError('auth_rejected', 'No managed ChatGPT subscription in the isolated login.')
-        fresh = validate_auth(private_read(source))
+        try:
+            result = rpc.call('account/read', {'refreshToken': auth is not None})
+            account = result.get('account')
+            if not isinstance(account, dict) or account.get('type') != 'chatgpt':
+                raise live.LiveError('auth_rejected', 'No managed ChatGPT subscription in the isolated login.')
+        except live.LiveError:
+            # Codex saves a rotated grant before it replies, and the old refresh
+            # token is spent by then. Keep that grant rather than discarding the
+            # only valid copy with the sandbox (as owned_claude does).
+            if auth is None or not rotated(source, auth):
+                raise
+            account = {}
+        fresh = saved_grant(source)
         entry = live.read_access_token(source, 'codex')
         identity = account_identity.extract(email=account.get('email'), secrets=tuple(fresh['tokens'].values()))
         if identity:

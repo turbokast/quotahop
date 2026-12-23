@@ -96,7 +96,7 @@ When no alternative qualifies, Next explains why: `No other sub`,
 failed row shows its error label (`EXPIRED`, `THROTTLED`, `AUTH ERROR`,
 `DUPLICATE`, `WRONG ACCOUNT`, …). Footer warnings read
 `! Renewal off: quotahop --background start`,
-`! Renewal paused (n): unverified Claude build`,
+`! Renewal paused (n): CLI or network`,
 `! Renewal stopped (n): re-enroll`, and `! CLI sync: …`. The
 [usage guide](../../USAGE.md#side-panel) explains each.
 

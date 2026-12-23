@@ -36,7 +36,7 @@ STATUS_REFRESH = 60  # seconds an unchanged status may age before its check time
 STOP = 'renewal-stop.json'
 LOCK = 'renewal-lock.json'
 BLOCKED_RETRY = 600
-BLOCKED = {'unsupported_cli': 'Claude Code updated to a build QuotaHop has not verified, and no verified build remains installed; renewal paused, grant intact.',
+BLOCKED = {'unsupported_cli': 'The installed CLI is not one QuotaHop can renew with (an unverified build, or a wrapper script); renewal paused, grant intact.',
            'dependency_missing': 'Renewal tool missing (CLI or bubblewrap); renewal paused, grant intact.',
            'network_unavailable': 'Network was unreachable at renewal time, so nothing was sent; retrying every two minutes, grant intact.'}
 NETWORK_RETRY = 120
