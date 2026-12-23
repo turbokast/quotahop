@@ -56,6 +56,12 @@ class RenewalTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         absent = self.path.parent / 'no-claude-login'
+        # A real worker process gets no patches, only the environment.
+        patcher = patch.dict(os.environ, {'HOME': str(self.path.parent)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in ('CLAUDE_CONFIG_DIR', 'CLAUDE_SECURESTORAGE_CONFIG_DIR'):
+            os.environ.pop(name, None)
         # Never read the real Claude Code login (the cycle's CLI-ownership sync).
         for target, kwargs in (('auth_renewal.check_network', {}), ('desktop_notify.send', {'return_value': True}),
                                ('claude_switch.paths', {'return_value': (absent / '.credentials.json', absent / '.claude.json')})):
@@ -362,6 +368,47 @@ class RenewalTests(unittest.TestCase):
             renewal.stop(self.store, timeout=10)
         self.assertEqual(os.environ, before)
         self.assertEqual(renewal.records(self.store, KEY)['codex-1']['auth'], self.auth)
+
+    def test_new_sign_in_is_kept_for_renewal_before_it_is_used(self):
+        fresh, entry = fake_pair('enrolled')
+        real = self.store.write
+
+        def full_disk(broken):
+            def write(name, value, replace=False):
+                if name == broken:
+                    raise OSError('fake disk full')
+                return real(name, value, replace)
+            return patch.object(self.store, 'write', side_effect=write)
+        with patch.object(native, 'perform', return_value=(fresh, entry)):
+            with full_disk(renewal.REGISTRY), self.assertRaises(OSError):
+                renewal.enroll(self.store, self.accounts, EMAIL)
+            self.assertEqual(live.load_vault(self.store)['codex-1'], self.entry)
+            with full_disk('vault.json'), self.assertRaises(OSError):
+                renewal.enroll(self.store, self.accounts, EMAIL)
+        self.assertEqual(renewal.records(self.store, KEY)['codex-1']['auth'], fresh)
+        # The next cycle finishes the job without another sign-in.
+        with patch.object(native, 'perform', side_effect=AssertionError('renewed')):
+            renewal.cycle(self.store, KEY)
+        self.assertEqual(live.load_vault(self.store)['codex-1'], entry)
+
+    def test_starting_again_after_a_stop_clears_the_stop(self):
+        # Otherwise the new worker would see the old request and end at once.
+        self.save({'codex-1': record(self.auth, self.entry)})
+        renewal.stop(self.store)
+        self.assertTrue(renewal.explicitly_stopped(self.store))
+        try:
+            renewal.start(self.store, self.path)
+            self.assertFalse(renewal.explicitly_stopped(self.store))
+            self.assertTrue(renewal.running(self.store))
+        finally:
+            renewal.stop(self.store, timeout=10)
+
+    def test_stop_never_interrupts_a_sign_in_in_another_terminal(self):
+        self.store.write(renewal.STATUS, {'operation': 'enrollment'})
+        with renewal.worker_lock(self.store), self.assertRaises(live.LiveError) as caught:
+            renewal.stop(self.store, timeout=0)
+        self.assertEqual(caught.exception.code, 'enrollment_active')
+        self.assertFalse(renewal.explicitly_stopped(self.store))
 
     def run_worker(self, cycles):
         """The real worker loop in this process, stopped after a few cycles."""

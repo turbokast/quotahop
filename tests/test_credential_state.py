@@ -86,6 +86,28 @@ class SelectionTests(unittest.TestCase):
         del self.entries["max"]
         self.assertEqual(self.annotate()["accounts"][0]["switch_readiness"], "not_captured")
 
+    def test_login_changed_during_the_checks_is_not_called_selected(self):
+        moved = {**self.current, "codex": ("codex-account", "elsewhere"), "muse_code": b"other"}
+        for before, after in ((moved, self.current), (self.current, moved)):
+            rows = self.annotate(before, after)["accounts"]
+            self.assertEqual([rows[2]["selected"], rows[3]["selected"]], [None, None])
+        other = {**self.current, "claude": state.fingerprint(self.entries["max"], "claude")}
+        self.assertEqual([r["selected"] for r in self.annotate(other, self.current)["accounts"][:2]], [None, None])
+
+    def test_scopes_that_include_inference_stay_ready(self):
+        self.entries["max"]["scopes"] = ["user:profile", "user:inference"]
+        self.assertEqual(self.annotate()["accounts"][0]["switch_readiness"], "ready")
+
+    def test_api_key_in_the_environment_means_the_codex_login_is_not_in_use(self):
+        accounts = [self.data["accounts"][2]]
+        found = {"access_token": "FAKE-CODEX-TOKEN", "account_id": "workspace"}
+        with patch.object(live, "read_access_token", return_value=found):
+            with patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(state.current(accounts), {"codex": ("codex-account", "workspace")})
+            for name in ("OPENAI_API_KEY", "CODEX_API_KEY"):
+                with patch.dict(os.environ, {name: "FAKE-KEY"}, clear=True):
+                    self.assertEqual(state.current(accounts), {"codex": None})
+
     def test_highlight_legend_alignment_and_plain_output(self):
         result = self.annotate()
         plain, color = app.render(result, NOW, width=300), app.render(result, NOW, color=True, width=300)

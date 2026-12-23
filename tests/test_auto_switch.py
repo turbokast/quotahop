@@ -79,7 +79,7 @@ class HookTests(Base):
 
 
 class WorkerTests(Base):
-    def run_worker(self, *, verdict, switch=None, nudged=None, key=b"k" * 32, current=ACCOUNTS[0]):
+    def run_worker(self, *, verdict, switch=None, nudged=None, key=b"k" * 32, current=ACCOUNTS[0], clock=time.time):
         calls = []
 
         def switcher(store, accounts, **kwargs):
@@ -103,7 +103,7 @@ class WorkerTests(Base):
                 patch.object(auto_switch, "current_account", lambda *a: (current, {})), \
                 patch.object(auto_switch, "at_limit", lambda *a: verdict), \
                 patch.object(auto_switch, "nudge", nudge):
-            result = auto_switch.run(self.store, ACCOUNTS, notify=self.notes.append, switcher=switcher)
+            result = auto_switch.run(self.store, ACCOUNTS, notify=self.notes.append, switcher=switcher, clock=clock)
         return result, calls, prompts
 
     def test_switches_excluding_limited_login_and_resumes_sessions(self):
@@ -299,6 +299,154 @@ class PlumbingTests(unittest.TestCase):
             with self.assertRaises(live.LiveError):
                 claude_switch.recommended_account(None, ACCOUNTS, {}, exclude={"max-1"})
         self.assertEqual(seen, ["team-1"])
+
+
+class RecordTests(Base):
+    """What a run leaves behind: shown by --auto-switch status, and used by the next run."""
+    run_worker = WorkerTests.run_worker
+
+    def test_every_outcome_is_saved_for_the_status_command(self):
+        cases = ({"verdict": True, "key": None}, "locked"), ({"verdict": None}, "check_failed"), ({"verdict": False}, "not_at_limit"), \
+            ({"verdict": True, "switch": live.LiveError("switch_refused", "Cannot verify a switchable login.")}, "no_candidate"), \
+            ({"verdict": True, "switch": live.LiveError("switch_refused", "Busy.")}, "switch_failed"), ({"verdict": True}, "switched"), \
+            ({"verdict": False}, "resumed")
+        with patch.object(auto_switch, "settings_path", return_value=self.root / "settings.json"):
+            for options, outcome in cases:
+                with self.subTest(outcome):
+                    self.queue(SESSION)
+                    result = self.run_worker(**options)[0]
+                    saved = auto_switch.status(self.store)
+                    self.assertEqual(saved["last_result"]["outcome"], outcome)
+                    self.assertEqual(saved["last_result"]["message"], result["message"])
+                    self.assertIn(result["message"], auto_switch.render_status(saved))
+            self.assertEqual((saved["recent_switches"], saved["last_switch"]["from"]), (1, "max-1"))
+            self.assertIn("team@example.test", auto_switch.render_status(saved))
+
+    def test_reaching_the_switch_cap_tells_the_user_and_ends_with_the_window(self):
+        now = time.time()
+        for _ in range(auto_switch.MAX_SWITCHES):
+            self.queue(SESSION)
+            self.run_worker(verdict=True)
+        self.queue(SESSION)
+        self.assertEqual(self.run_worker(verdict=True)[0]["outcome"], "throttled")
+        self.assertIn("Automatic switching paused", self.notes[-1])
+        later = now + auto_switch.SWITCH_WINDOW + 60
+        self.queue(SESSION, at=later)
+        self.assertEqual(self.run_worker(verdict=True, clock=lambda: later)[0]["outcome"], "switched")
+
+    def test_old_switch_does_not_explain_a_new_stop(self):
+        self.queue(SESSION)
+        self.run_worker(verdict=True)
+        state = auto_switch.load(self.store)
+        state["last_switch"]["at"] -= auto_switch.RECENT_SWITCH
+        auto_switch.save(self.store, state, time.time())
+        self.queue(OTHER)
+        result, _, prompts = self.run_worker(verdict=False)
+        self.assertEqual((result["outcome"], prompts), ("not_at_limit", []))
+
+    def test_damaged_state_never_stops_the_hook(self):
+        good = {"session_id": SESSION, "at": time.time()}
+        for value in ([], {"pending": "x", "switches": 1, "nudges": [], "last_switch": 3},
+                      {"pending": ["x", {"session_id": "bad", "at": 1}, {"session_id": SESSION, "at": "now"}, good],
+                       "switches": ["x"], "nudges": {"bad": [1], SESSION: "x"}, "last_result": []}):
+            with self.subTest(value=str(value)[:30]):
+                self.store.write(auto_switch.STATE, value, replace=True)
+                self.queue(OTHER)
+                state = auto_switch.load(self.store)
+                self.assertEqual(state["pending"][-1]["session_id"], OTHER)
+                self.assertTrue(all(auto_switch.valid_session(p["session_id"]) for p in state["pending"]))
+                self.assertEqual((state["switches"], state["last_switch"], state["last_result"]), ([], None, None))
+
+
+class SpawnTests(Base):
+    def test_hook_starts_the_real_worker_command_in_this_data_folder(self):
+        with patch.object(auto_switch.subprocess, "Popen") as popen:
+            self.assertEqual(auto_switch.hook(self.store, self.root / "tool", event()), "started")
+        command, options = popen.call_args.args[0], popen.call_args.kwargs
+        self.assertEqual(command[2:], [str(Path(auto_switch.__file__).parent / "quotahop"), "--data-dir", str(self.root / "tool"),
+                                       "--auto-switch", "worker"])
+        self.assertTrue(options["start_new_session"])
+        # And QuotaHop accepts that command: it waits for other sessions, then runs without prompting.
+        self.store.write("accounts.json", {"accounts": ACCOUNTS})
+        with patch.object(auto_switch, "run", return_value={"outcome": "idle", "message": ""}) as run, patch("builtins.print"):
+            self.assertEqual(app.main(command[3:]), 0)
+        self.assertEqual(run.call_args.kwargs, {"interactive": False, "settle": auto_switch.SETTLE_SECONDS})
+
+    def test_worker_waits_before_reading_the_queue(self):
+        def sleep(seconds):
+            self.assertEqual(seconds, 8)
+            self.queue(SESSION)
+        with patch.object(auto_switch, "vault_key", side_effect=live.LiveError("vault_locked", "locked")):
+            result = auto_switch.run(self.store, ACCOUNTS, settle=8, sleep=sleep, notify=self.notes.append)
+        self.assertEqual(result["outcome"], "locked")
+
+
+class OtherHooksTests(Base):
+    """settings.json is the user's own file: only QuotaHop's hook may come or go."""
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.root / "settings.json"
+        patcher = patch("login_keyring.enabled", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_other_hooks_in_every_shape_survive_enable_and_disable(self):
+        mine = {"type": "command", "command": "notify-me"}
+        groups = [{"matcher": "x", "hooks": [mine]}, {"matcher": "empty", "hooks": []}, {"matcher": "no list"}, "text",
+                  {"hooks": [{"type": "prompt"}, "text", {"type": "command", "command": 5}]}]
+        before = {"model": "opus", "hooks": {"Stop": [{"hooks": [mine]}], "StopFailure": groups}}
+        self.path.write_text(json.dumps(before))
+        self.path.chmod(0o640)
+        auto_switch.enable(self.root / "tool", self.path)
+        auto_switch.enable(self.root / "tool", self.path)
+        value = json.loads(self.path.read_text())
+        self.assertEqual(value["hooks"]["StopFailure"][:-1], groups)
+        ours = value["hooks"]["StopFailure"][-1]
+        self.assertEqual(ours["matcher"], "rate_limit|billing_error")
+        self.assertTrue(auto_switch.installed(self.path))
+        # Added by hand to our group: only our own command is taken out again.
+        ours["hooks"].append(mine)
+        self.path.write_text(json.dumps(value))
+        auto_switch.disable(self.path)
+        value = json.loads(self.path.read_text())
+        self.assertEqual(value["hooks"]["StopFailure"], groups + [{**ours, "hooks": [mine]}])
+        self.assertEqual({**value, "hooks": value["hooks"]["Stop"]}, {**before, "hooks": before["hooks"]["Stop"]})
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
+        self.assertFalse(auto_switch.installed(self.path))
+
+    def test_settings_saved_by_claude_code_meanwhile_are_not_overwritten(self):
+        self.path.write_text('{"model": "opus"}')
+        newer = '{"model": "sonnet"}'
+
+        def change(value, stream, **kwargs):
+            self.path.write_text(newer)
+            stream.write("{}")
+        with patch.object(auto_switch.json, "dump", change), self.assertRaises(live.LiveError) as caught:
+            auto_switch.enable(self.root / "tool", self.path)
+        self.assertEqual(caught.exception.code, "settings_changed")
+        self.assertEqual(self.path.read_text(), newer)
+        self.assertEqual([p.name for p in self.root.iterdir() if "quotahop-" in p.name], [])
+
+    def test_unexpected_hooks_values_are_refused_and_disable_without_a_hook_writes_nothing(self):
+        for text in ('{"hooks": []}', '{"hooks": {"StopFailure": {}}}'):
+            self.path.write_text(text)
+            with self.assertRaises(live.LiveError):
+                auto_switch.enable(self.root / "tool", self.path)
+            self.assertEqual(self.path.read_text(), text)
+        for text in ('{"hooks":  []}', '{"model":  1}', '{"hooks":  {"Stop": []}}'):
+            self.path.write_text(text)
+            self.assertFalse(auto_switch.disable(self.path)["enabled"])
+            self.assertEqual(self.path.read_text(), text)
+        self.path.unlink()
+        auto_switch.disable(self.path)
+        self.assertFalse(self.path.exists())
+
+    def test_follows_claude_codes_settings_folder(self):
+        with patch.dict(os.environ, {"HOME": str(self.root)}, clear=True):
+            self.assertEqual(auto_switch.settings_path(), self.root / ".claude/settings.json")
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.root / "other")}):
+                self.assertEqual(auto_switch.settings_path(), self.root / "other/settings.json")
 
 
 if __name__ == "__main__":

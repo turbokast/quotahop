@@ -126,6 +126,8 @@ class PasswordTests(unittest.TestCase):
         result = password.change(self.store, self.path)
         key = self.verify_new()
         self.assertTrue(result['running'])
+        # Changing files under a live worker would let it write back with the old key.
+        self.stop.assert_called_once_with(self.store)
         self.start.assert_called_once_with(self.store, self.path, key=key)
 
     def test_corrupt_undo_aborts_before_commit_and_restores_worker(self):
@@ -225,6 +227,97 @@ class PasswordTests(unittest.TestCase):
         with self.assertRaises(live.LiveError):
             password.change(self.store, self.path)
         self.assertEqual(before, self.snapshot())
+
+    def test_files_that_would_not_open_again_are_never_committed(self):
+        broken = {
+            'vault.json': lambda: patch.object(live, 'encrypt_vault', side_effect=lambda value, key, salt, real=live.encrypt_vault:
+                                                real(value, b'?' * 32 if value == self.entries else key, salt)),
+            'renewal.json': lambda: patch.object(renewal, 'seal', side_effect=lambda value, key, real=renewal.seal: real(value, b'?' * 32)),
+            'switch-backup.json': lambda: patch.object(live, 'encrypt_vault', side_effect=lambda value, key, salt, real=live.encrypt_vault:
+                                                       real(value, b'?' * 32 if value == self.backup else key, salt))}
+        self.running.return_value = True
+        for name, damage in broken.items():
+            with self.subTest(name=name):
+                self.prompt.side_effect = [OLD, NEW]
+                self.start.reset_mock()
+                before = self.snapshot()
+                with damage(), self.assertRaises(live.LiveError):
+                    password.change(self.store, self.path)
+                self.assertEqual(before, self.snapshot())
+                self.start.assert_called_once_with(self.store, self.path, key=self.old_key)
+
+    def test_data_too_large_to_recover_is_refused_with_nothing_changed(self):
+        self.running.return_value = True
+        before = self.snapshot()
+        # Every file is still readable; only the combined recovery file is over the limit.
+        with patch.object(app, 'LIMIT', max(map(len, before.values()))), self.assertRaises(live.LiveError) as caught:
+            password.change(self.store, self.path)
+        self.assertEqual(caught.exception.code, 'rekey_large')
+        self.assertEqual(before, self.snapshot())
+        self.start.assert_called_once_with(self.store, self.path, key=self.old_key)
+
+    def test_failed_restart_says_which_password_opens_the_vault(self):
+        self.running.return_value = True
+        self.start.side_effect = RuntimeError('FAKE-SECRET-DO-NOT-PRINT')
+        with patch.object(self.store, 'write', side_effect=OSError('fake disk full')), self.assertRaises(live.LiveError) as caught:
+            password.change(self.store, self.path)
+        self.assertEqual(caught.exception.code, 'restart_failed')
+        self.assertIn('Password was not changed', str(caught.exception))
+        live.unlock_vault(self.store.read('vault.json'), OLD)
+        original = self.store.delete
+        def fail_after_unlink(name):
+            original(name)
+            raise OSError('fake directory fsync failure')
+        self.prompt.side_effect = [OLD, NEW]
+        with patch.object(self.store, 'delete', side_effect=fail_after_unlink), self.assertRaises(live.LiveError) as caught:
+            password.change(self.store, self.path)
+        self.assertEqual(caught.exception.code, 'restart_failed')
+        self.assertIn('use the NEW password', str(caught.exception))
+        self.assertNotIn('FAKE-SECRET', str(caught.exception))
+        self.verify_new()
+
+    def test_autostart_keeps_working_with_the_new_password(self):
+        self.mock('login_keyring.enabled', return_value=True)
+        put = self.mock('login_keyring.put')
+        password.change(self.store, self.path)
+        put.assert_called_once_with(self.store, self.store.read('vault.json'), self.verify_new())
+
+    def test_recovery_refuses_a_damaged_journal_and_keeps_every_file(self):
+        new_key = live.vault_key(NEW, b'n' * 16)
+        good = {'vault.json': live.encrypt_vault(self.entries, new_key, b'n' * 16),
+                'renewal.json': renewal.seal(self.grants, new_key),
+                'switch-backup.json': live.encrypt_vault(self.backup, new_key, b'n' * 16)}
+        journal = {'version': 1, 'files': good, 'restart': False}
+        for name, damaged in {
+                'renewal grants under another key': {**journal, 'files': {**good, 'renewal.json': renewal.seal(self.grants, self.old_key)}},
+                'undo record under another key': {**journal, 'files': {**good, 'switch-backup.json': live.encrypt_vault(self.backup, self.old_key, SALT)}},
+                'no vault': {**journal, 'files': {'renewal.json': good['renewal.json']}},
+                'files not a table': {**journal, 'files': ['vault.json']},
+                'newer version': {**journal, 'version': 2},
+                'restart not a flag': {**journal, 'restart': 'yes'},
+                'extra field': {**journal, 'extra': 1},
+                'not a table': ['vault.json']}.items():
+            with self.subTest(name):
+                (self.path / password.JOURNAL).unlink(missing_ok=True)
+                self.store.write(password.JOURNAL, damaged)
+                before = self.snapshot()
+                self.prompt.side_effect = [NEW]
+                with self.assertRaises(live.LiveError):
+                    password.change(self.store, self.path)
+                self.assertEqual(before, self.snapshot())
+        # The same journal undamaged finishes the change.
+        self.store.write(password.JOURNAL, journal, replace=True)
+        self.prompt.side_effect = [NEW]
+        password.change(self.store, self.path)
+        self.assertEqual(self.cache_put.call_args.args[2], self.verify_new())
+
+    def test_only_maintenance_mode_may_change_the_password(self):
+        before = self.snapshot()
+        with app.Store(self.path) as normal, self.assertRaises(live.LiveError) as caught:
+            password.change(normal, self.path)
+        self.assertEqual(caught.exception.code, 'rekey_mode')
+        self.assertEqual(before, self.snapshot())
+        self.prompt.assert_not_called()
 
     def test_cli_alias_and_json_redaction(self):
         out = io.StringIO()
