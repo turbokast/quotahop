@@ -291,38 +291,32 @@ def refresh_delay(data, interval, now):
     return max(cooldown(data), min([interval] + [max(5, s) for s in remaining]))
 
 
-def clip_middle(value, width):
-    """Keep both ends, for names that only differ near the end."""
-    value = clip(value, app.display_width(value))  # Drops control characters.
-    if app.display_width(value) <= width or width < 3:
-        return clip(value, width)
-    tail = ""
-    for char in reversed(value):
-        if app.display_width(char + tail) > (width - 1) // 2:
-            break
-        tail = char + tail
-    return clip(value, width - app.display_width(tail)) + tail
+def clip_apart(name, others, width):
+    """Clip at the end; if that hides what sets a name apart, skip to that part."""
+    short = clip(name, width)
+    alike = [o for o in others if o != name and clip(o, width) == short]
+    if not alike or width < 12:
+        return short
+    differs = max(len(os.path.commonprefix([name, other])) for other in alike)
+    return clip(name[:4], 4) + "…" + clip(name[max(4, differs - 2):], width - 5)
 
 
 def plan_name(row):
     """Short plan beside a name; for Codex and Muse only what the provider reported."""
     if row["provider"] == "claude":
         return SHORT_PLANS[row["plan"]]
-    plan = (row.get("reported_plan") or "").removeprefix(SHORT_PLANS[row["plan"]] + " ")
-    return clip(plan[:1].upper() + plan[1:], 10)
+    plan = (row.get("reported_plan") or "").removeprefix("Muse Code ").removeprefix("Muse ")
+    return clip(plan[:1].upper() + plan[1:], 12)
 
 
 def owner_line(row, rows, width):
-    """Whose quota a summary line shows. The plan stays whole; the name gives way."""
+    """Whose quota a summary line shows. Where both do not fit, the name gives way."""
     plan = plan_name(row)
     suffix = " · " + plan if plan else ""
     room = width - 4 - app.display_width(suffix)
     if room < 8:
         suffix, room = "", max(0, width - 4)
-    name = clip(row["name"], room)
-    if any(r["name"] != row["name"] and clip(r["name"], room) == name for r in rows):
-        name = clip_middle(row["name"], room)
-    return ("    " + name + suffix, "muted")
+    return ("    " + clip_apart(row["name"], [r["name"] for r in rows], room) + suffix, "muted")
 
 
 def summary_lines(data, width, now, selected_provider=None, height=None):

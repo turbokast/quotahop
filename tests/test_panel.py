@@ -151,14 +151,23 @@ class RenderTests(unittest.TestCase):
         self.assertIn('    coder@example.test · Pro', rows)
         self.assertIn('    muse@example.test', rows)  # No plan reported, none claimed.
 
-    def test_summary_names_that_differ_only_at_the_end_stay_apart(self):
+    def test_summary_names_that_differ_only_late_stay_apart(self):
+        for pattern in ('subscriptions@long-company-name-{}.example',
+                        'subscriptions.northlight{}@northlight.example', '名字' * 9 + '{}@example.test'):
+            data = fixture()
+            for i, row in enumerate(data['accounts'][:7]):
+                row['name'] = pattern.format(i)
+            named = [s for s in self.summary(data) if s.startswith('    ') and '…' in s]
+            self.assertEqual(len(named), 2)
+            self.assertNotEqual(named[0].split(' · ')[0], named[1].split(' · ')[0])
+            self.assertLessEqual(max(map(app.display_width, named)), 31)
+
+    def test_muse_plan_keeps_its_telling_words(self):
         data = fixture()
-        for i, row in enumerate(data['accounts'][:7]):
-            row['name'] = f'subscriptions@long-company-name-{i}.example'
-        named = [s for s in self.summary(data) if 'subscr' in s]
-        self.assertEqual(len(named), 2)
-        self.assertNotEqual(named[0].split(' · ')[0], named[1].split(' · ')[0])
-        self.assertLessEqual(max(map(app.display_width, named)), 31)
+        for plan in ('High Usage', 'Power Usage'):
+            data['accounts'][-1].update(selected=True, reported_plan='Muse Code ' + plan)
+            row = self.summary(data)[-2]
+            self.assertTrue(row.startswith('    muse@exam') and row.endswith('… · ' + plan), row)
 
     def test_short_pane_drops_names_before_quotas_and_warnings(self):
         data = fixture()

@@ -7,23 +7,27 @@ Uses your existing QuotaHop installation and vault. Linux, Python 3.12+, Herdr
 ```text
 QUOTAHOP · remaining
               5h      7d
-Codex
+  Codex
   Active       —     74%
+    sam@example.test · Pro
   Next    No other sub
 
-Claude
+› Claude
   Active     88%     65%
+    sam@example.test · Max
   Next      100%     60%
+    ops@example.test · Team
 
-Muse
+  Muse
   Active     71%     77%
+    sam@example.test
   Next    No other sub
 ```
 
 Illustrative values. The default view shows only **usage remaining** on the
 active subscription and the best available alternative for each provider.
 Five-hour and weekly allowances stay separate; missing data stays unknown.
-Account names, reset times and the full account list are behind **d**.
+Full account names, reset times and the whole account list are behind **d**.
 
 ## Install and open
 
@@ -89,7 +93,7 @@ shows that account's quota without claiming it is active, and with several,
 after a label marks a reused recent check. Snapshots and failed retrievals are
 never presented as available quota.
 
-Under each line is the account and plan it belongs to, shortened with `…`. A short
+Under each line that shows an account is its name and plan, shortened with `…`. A short
 pane names only the selected provider, or none; `d` shows every name in full.
 Emails are therefore visible in screen recordings and shared screens.
 
@@ -101,7 +105,7 @@ failed row shows its error label (`EXPIRED`, `THROTTLED`, `AUTH ERROR`,
 `DUPLICATE`, `WRONG ACCOUNT`, …). Footer warnings read
 `! Renewal off: quotahop --background start`,
 `! Renewal paused (n): CLI or network`,
-`! Renewal stopped (n): re-enroll`, and `! CLI sync: …`. The
+`! Renewal stopped (n): quotahop --reauth EMAIL`, and `! CLI sync: …`. The
 [usage guide](../../USAGE.md#side-panel) explains each.
 
 The selected provider has a highlighted heading. **Enter** shows the exact account,
