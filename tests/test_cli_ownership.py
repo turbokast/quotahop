@@ -625,6 +625,9 @@ class OwnershipTests(unittest.TestCase):
             switch.switch(self.store, self.accounts, undo=True)
         self.assertEqual(self.cli(), b)
         self.assertEqual(self.store.read(switch.BACKUP), record)
+        with patch.object(renewal, "commit_claude_handoff", side_effect=OSError("fake")), self.assertRaises(live.LiveError):
+            switch.switch(self.store, self.accounts, undo=True)
+        self.assertEqual((self.cli(), self.store.read(switch.BACKUP)), (b, record))
         self.assertTrue(switch.switch(self.store, self.accounts, undo=True)["changed"])
         self.assertEqual(self.cli(), a)
         self.assertEqual({k: v["state"] for k, v in self.records().items()}, {"max-a": "cli_owned", "max-b": "ready"})

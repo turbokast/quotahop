@@ -325,7 +325,7 @@ def returned_to(accounts, entries, saved, backup):
         return None
     state = rows[holder]["state"]
     if state == "in_flight":
-        fail(f"The previous login ({label}) is being renewed right now. No authentication changed. Try again in a minute.")
+        fail(f"The previous login ({label}) is being renewed right now. No authentication changed. Try again in a minute; if it still says this, run --background start.")
     if state not in ("ready", "cli_owned", "legacy_hold"):
         fail(f"The previous login ({label}) can no longer renew, so going back would sign Claude Code out. No authentication changed. Sign in to it again with --reauth {label}, then use --switch {label}.")
     expiry = rows[holder]["entry"].get("expires_at")
@@ -494,9 +494,9 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
                 if mirrored is not None:
                     backup["account_id"] = mirrored
                 store.write(BACKUP, live.encrypt_vault(backup, key, salt), replace=True)
+            try:
                 if handoff is not None:
                     auth_renewal.commit_claude_handoff(store, key, selected['id'], entry)
-            try:
                 apply(credentials, metadata, oauth, account, before_creds, before_meta, guard)
             except BaseException:
                 if restored and credentials.read()[0] == before_creds:
