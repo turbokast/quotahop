@@ -277,6 +277,44 @@ def apply(credentials, metadata, oauth, account, before_creds, before_meta, guar
         raise
 
 
+def read_backup(store, key, paths_now):
+    """The decrypted undo record for these Claude files, or a refusal."""
+    try:
+        envelope = store.read(BACKUP)
+        AESGCM, _ = live.crypto()
+        backup = live.json_object(AESGCM(key).decrypt(base64.b64decode(envelope["nonce"]),
+            base64.b64decode(envelope["ciphertext"]), live.AAD))
+        if backup["paths"] != [str(path.absolute()) for path in paths_now]:
+            fail("Undo record belongs to different Claude configuration paths.")
+        if not isinstance(backup["claudeAiOauth"], dict) or not isinstance(backup["oauthAccount"], dict):
+            raise ValueError()
+        return backup
+    except live.LiveError:
+        raise
+    except Exception:
+        fail("No readable encrypted switch undo record is available.")
+
+
+def returned_to(accounts, saved, backup):
+    """The saved Claude row whose renewable login is the one in this undo record.
+
+    Its copy in the record goes stale as soon as QuotaHop renews it, so the
+    refresh token alone cannot tell: the row noted at the switch, or the same
+    account and organisation, counts too.
+    """
+    old, refresh = backup["oauthAccount"], backup["claudeAiOauth"].get("refreshToken")
+    identity = {"account_uuid": old.get("accountUuid"), "organization_uuid": old.get("organizationUuid")}
+    rows = {a["id"]: saved[a["id"]] for a in accounts
+            if a["plan"] in ("max_20x", "team_premium") and a["id"] in saved}
+    for test in (lambda ident, item: bool(refresh) and item["auth"].get("claudeAiOauth", {}).get("refreshToken") == refresh,
+                 lambda ident, item: item["state"] != "suspended" and ident == backup.get("account_id"),
+                 lambda ident, item: item["state"] != "suspended" and item["entry"].get("claude_identity") == identity):
+        found = [ident for ident, item in rows.items() if test(ident, item)]
+        if len(found) == 1:
+            return found[0]
+    return None
+
+
 def recommended_account(store, accounts, entries, plan=None, jobs=4, exclude=frozenset()):
     """One live usage cycle; same ranking as the table, usable Claude rows only."""
     import datetime as dt
@@ -330,7 +368,26 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
         envelope = store.read("vault.json")
         entries, key, salt = (live.unlock_vault(envelope, None, key=vault_key) if vault_key is not None
                               else live.unlock_cached(store, envelope))
+        import auth_renewal
         import cli_ownership
+        credential_path, metadata_path = paths()
+        backup = None
+        restored = False
+        if undo:
+            backup = read_backup(store, key, (credential_path, metadata_path))
+            holder = returned_to(accounts, auth_renewal.records(store, key), backup)
+            if holder is not None:
+                # QuotaHop renews that login again, so the record's copy may be
+                # dead. Undo by switching to the row, with its latest login.
+                with ExitStack() as stack:
+                    file = JsonFile(credential_path, private=True)
+                    stack.callback(file.close)
+                    current = live.json_object(file.read()[0]).get("claudeAiOauth")
+                if not isinstance(current, dict) or current.get("accessToken") != backup["installed_token"]:
+                    fail("Claude authentication changed since the switch; undo refused to avoid overwriting it.")
+                from credential_state import fingerprint
+                expected_current = fingerprint({"access_token": backup["installed_token"]}, "claude")
+                undo, restored, selector, plan = False, True, holder, None
         if not dry_run and not undo:
             # Record which account the CLI holds and its latest grant, so it can
             # be taken back after the switch. Network-free when already known.
@@ -341,25 +398,9 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
                 import saved_refresh
                 entries, _ = saved_refresh.synchronize(store, accounts, entries, key, salt)
             selector = recommended_account(store, accounts, entries, plan, jobs, exclude)
-        import auth_renewal
-        credential_path, metadata_path = paths()
-        backup = None
         handoff = None
         if undo:
-            try:
-                backup_envelope = store.read(BACKUP)
-                AESGCM, _ = live.crypto()
-                backup = live.json_object(AESGCM(key).decrypt(base64.b64decode(backup_envelope["nonce"]),
-                    base64.b64decode(backup_envelope["ciphertext"]), live.AAD))
-                if backup["paths"] != [str(credential_path.absolute()), str(metadata_path.absolute())]:
-                    fail("Undo record belongs to different Claude configuration paths.")
-                oauth, account = backup["claudeAiOauth"], backup["oauthAccount"]
-                if not isinstance(oauth, dict) or not isinstance(account, dict):
-                    raise ValueError()
-            except live.LiveError:
-                raise
-            except Exception:
-                fail("No readable encrypted switch undo record is available.")
+            oauth, account = backup["claudeAiOauth"], backup["oauthAccount"]
             label = account_identity.extract(email=account.get("emailAddress")).get("email", "previous Claude account")
         else:
             selected, entry = select(accounts, entries, selector, plan)
@@ -430,12 +471,15 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
             if not undo:
                 backup = {"paths": [str(credentials.path), str(metadata.path)], "installed_token": oauth["accessToken"],
                           "claudeAiOauth": current["claudeAiOauth"], "oauthAccount": config["oauthAccount"]}
+                if mirrored is not None:
+                    backup["account_id"] = mirrored
                 store.write(BACKUP, live.encrypt_vault(backup, key, salt), replace=True)
                 if handoff is not None:
                     auth_renewal.commit_claude_handoff(store, key, selected['id'], entry)
             apply(credentials, metadata, oauth, account, before_creds, before_meta, guard)
-            if undo:
+            if undo or restored:
                 store.delete(BACKUP)
+        from claude_usage import duration
         reclaimed = False
         if not undo:
             try:
@@ -443,12 +487,14 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
                 # QuotaHop's renewal so the previous account stays signed in.
                 cli_ownership.sync(store, key, force=True)
                 reclaimed = True
+                auth_renewal.write_status(store, key, accounts)
             except live.LiveError:
                 pass
-        return {"message": ("Restored the previous Claude Code authentication." if undo else
+        return {"message": ("Restored the previous Claude Code authentication." if undo or restored else
                 "Switched Claude Code. Claude Code renews this login while active; the previous login returned to QuotaHop's background renewal." if handoff is not None and reclaimed else
                 "Switched Claude Code. Claude Code renews this login while active; QuotaHop will take back the previous login when its background worker next runs." if handoff is not None else
-                "Switched shared Claude Code subscription using an access-only capture. No automatic renewal for this token; re-enroll for a fresh independent grant. Existing sessions may need to reload credentials."),
+                f"Switched Claude Code. This saved login cannot renew itself: it lasts {duration(oauth['expiresAt'] / 1000 - time.time())}, then Claude Code asks you to sign in. "
+                "For a login that renews, run --auth-enroll EMAIL. Existing sessions may need to reload credentials."),
                 "account_name": label, "changed": True, **selection}
     except OSError:
         fail("Cannot read/write the Claude authentication files safely. Check access and permissions; no login or refresh was attempted.")

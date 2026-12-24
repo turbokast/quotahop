@@ -172,8 +172,8 @@ grant, Claude Code receives it and renews it while it is active; the login you
 switch away from returns to QuotaHop's background renewal in the same command
 ([ownership](#independent-sign-in-and-renewal)). A target that was only captured
 gets an access-only login, valid until its token expires. Running sessions adopt
-the new login when they next read their credentials. `--undo-switch` restores the
-previous fields unless QuotaHop again holds that refresh token. Codex and Muse
+the new login when they next read their credentials. `--undo-switch` goes back to
+the previous login, using its latest renewed copy when QuotaHop holds it. Codex and Muse
 switching are not implemented.
 
 ## Add Muse Code

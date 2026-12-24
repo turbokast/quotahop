@@ -708,6 +708,13 @@ def wrap_cells(text, width):
     for char in text:
         size = display_width(char)
         if used + size > width and line:
+            # Break an email at its @ or a dot, not in the middle of a word.
+            at = line.rfind('@') if line.rfind('@') > 2 else line.rfind('.')
+            if at > 2 and (line[at] == '@' or at >= width // 2) and ' ' not in line[at:]:
+                result.append(line[:at])
+                line = line[at:] + char
+                used = display_width(line)
+                continue
             space = line.rfind(' ')
             if space >= width // 2:
                 result.append(line[:space])
@@ -721,7 +728,7 @@ def wrap_cells(text, width):
     return result + [line]
 
 
-def render(data, now, *, verbose=False, color=False, width=None):
+def render(data, now, *, verbose=False, color=False, width=None, ranked=False):
     width = max(12, width if width is not None else shutil.get_terminal_size((100, 24)).columns)
     def paint(text, code):
         return f"\033[{code}m{text}\033[0m" if color else text
@@ -792,14 +799,22 @@ def render(data, now, *, verbose=False, color=False, width=None):
             compact_rows.append([marker + cells[0], cells[1], *windows, state])
             compact_styles.append(['1;36;7' if account.get('selected') is True else codes[0], codes[1], codes[2], codes[4], codes[6]])
         rows, styles = compact_rows, compact_styles
-        # At 80 columns the table uses 24/10/10/10/10 cells plus borders.
-        # Wider terminals give identity, plan and reset columns more room.
-        widths = [20, 10, 10, 10, 10]
-        spare = width - (sum(widths) + 16)
-        for index, cap in ((0, 34), (1, 20), (2, 17), (3, 17), (4, 16)):
-            extra = min(spare, max(0, min(cap, max(display_width(r[index]) for r in rows)) - widths[index]))
-            widths[index] += extra
-            spare -= extra
+        def columns():
+            """Every column but the account name at its full text, within reason."""
+            return [min(cap, max(display_width(r[i]) for r in rows)) for i, cap in ((1, 20), (2, 17), (3, 17), (4, 16))]
+
+        if 24 + sum(columns()) + 16 > width:
+            # Around 80 columns: shorter plan and reset texts keep every cell
+            # but the account name on one line.
+            short = {'Team Premium': 'Team', 'Codex subscription': 'Codex'}
+            for cells in rows[1:]:
+                cells[1] = short.get(cells[1], cells[1])
+                cells[2:4] = [re.sub(r'(\d+[dh]) (\d+)[hm]$', lambda m: f"{m[1]}{int(m[2]):02}", cell).replace(' · ', ' ') for cell in cells[2:4]]
+        others = columns()
+        while sum(others) + 20 + 16 > width:
+            others[others.index(max(others))] -= 1  # Only an unusually long plan name gets here.
+        name = max(display_width(r[0]) for r in rows)
+        widths = [min(max(20, min(name, 34)), width - 16 - sum(others)), *others]
     lines = ["Subscription usage · Claude / Codex / Muse Code", ""] if verbose else []
     def table_row(row, codes):
         wrapped = [wrap_cells(cell, cell_width) for cell, cell_width in zip(row, widths)]
@@ -857,7 +872,22 @@ def render(data, now, *, verbose=False, color=False, width=None):
     if any(a.get("error_code") == "rate_limited" for a in data["accounts"]):
         delay = max(a.get("retry_after_seconds", 300) for a in data["accounts"] if a.get("error_code") == "rate_limited")
         lines.extend(wrap_cells('THROTTLED: usage endpoint HTTP 429; quota unknown, not exhausted. Retry in ' + duration(delay) + '.', width))
+    if not verbose:
+        if any(a["status"] == "not_configured" for a in data["accounts"]):
+            lines.extend(wrap_cells('○ Sign in: sign in to that account in its own CLI, then run quotahop --capture claude (or codex).'
+                                    ' Remove a row you do not need with --remove NAME.', width))
+        if any(a["status"] == "error" and a.get("error_code") != "rate_limited" for a in data["accounts"]):
+            lines.extend(wrap_cells('✕ What went wrong and what to do: quotahop --verbose', width))
+    if data.get("renewal_running") is False:
+        lines.extend(paint(part, '31') for part in wrap_cells(
+            '! Background renewal is off, so saved logins will expire. Start it: quotahop --background start', width))
+    stopped = [a for a in data["accounts"] if a.get("renewal_state") in ("suspended", "in_flight")]
+    for row in stopped:
+        lines.extend(paint(part, '33') for part in wrap_cells(
+            f"! Renewal stopped for {row['name']} · {PLANS[row['plan']]}. Sign in again: quotahop --reauth {row['name']}", width))
     if show_selection:
+        if ranked and any(sum(a["provider"] == p and current_usage(a, now) for a in data["accounts"]) > 1 for p in PROVIDER_GROUPS):
+            lines += [''] + wrap_cells('Each group is listed best to use first.', width)
         lines += [''] + [paint(part, '1;36') for part in wrap_cells(
             '▶ Selected CLI login  ·  ○ Standby  ·  ? Unverified' + ('  ·  ↻ Until reset' if compact else ''), width)]
         lines.extend(wrap_cells('● LIVE: usage fetched · ✓ Ready: Claude switching candidate, not renewal status', width))
@@ -883,13 +913,13 @@ def render(data, now, *, verbose=False, color=False, width=None):
         lines.append(UNSUPPORTED)
     for row in data["accounts"]:
         if row["status"] in ("error", "unsupported"):
-            lines.append(f"{row['name']}: {row['message']}")
+            lines.append(f"{row['name']} · {PLANS[row['plan']]}: {row['message']}")
         if row["usage"] is None:
             if row["provider"] == "muse_code" and row["status"] == "not_configured":
                 lines.append(f"{row['name']}: {row['message']}")
             continue
         captured = timestamp(row["captured_at"])
-        lines.append(f"\n{row['name']} — {row['status'].upper()} {captured.astimezone():%Y-%m-%d %H:%M:%S %Z} "
+        lines.append(f"\n{row['name']} · {PLANS[row['plan']]} — {row['status'].upper()} {captured.astimezone():%Y-%m-%d %H:%M:%S %Z} "
                      f"(age {duration(max(0, (now - captured).total_seconds()))})")
         if compact:
             for key, label in (('five_hour', '5h'), ('seven_day', '7d')):
@@ -934,7 +964,22 @@ class AlphabeticalHelpFormatter(argparse.RawDescriptionHelpFormatter):
 class SafeParser(argparse.ArgumentParser):
     def error(self, message):
         # argparse's default echoes unrecognized arguments, which could be secrets.
-        raise UsageError("Invalid command arguments. Use --help; never pass credentials.")
+        # Name only our own options, never anything that was typed.
+        import difflib
+        options = [o for action in self._actions if action.help != argparse.SUPPRESS
+                   for o in action.option_strings if o.startswith("--")]
+        hint = ""
+        known = re.match(r"argument (?:-\w/)?(--[a-z-]+)", message)
+        if known and known[1] in options:
+            other = re.search(r"not allowed with argument (--[a-z-]+)", message)
+            hint = (f"{known[1]} needs a value. " if "expected one argument" in message else
+                    f"{known[1]} cannot be combined with {other[1]}. " if other and other[1] in options else
+                    f"{known[1]} does not accept that value. ")
+        elif message.startswith("unrecognized arguments: "):
+            typed = next((w.split("=")[0] for w in message.split()[2:] if w.startswith("--")), "")
+            close = difflib.get_close_matches(typed, options, 1, 0.75)
+            hint = f"Did you mean {close[0]}? " if close else ""
+        raise UsageError(f"Invalid command arguments. {hint}Use --help; never pass credentials.")
 
 
 def add_account(store, accounts, email, plan, name=None):
@@ -957,6 +1002,21 @@ def add_account(store, accounts, email, plan, name=None):
     store.write("accounts.json", {"accounts": updated}, replace=True)
     return {"message": f"Added {email} · {PLANS[plan]}. Sign in for background renewal with --auth-enroll {email}, "
                        "or save the current CLI login with --capture.", "account_id": ident}
+
+
+def switch_target(accounts, entries, selector, plan):
+    """The Claude row for this email; its Codex and Muse rows can never be switched to."""
+    import account_picker
+    try:
+        return account_picker.match([a for a in accounts if PROVIDERS[a["plan"]] == "claude"], entries, selector, plan)
+    except account_picker.Ambiguous:
+        raise
+    except UsageError:
+        try:
+            account_picker.match(accounts, entries, selector, plan)
+        except account_picker.Ambiguous:
+            pass
+        raise UsageError("Only Claude subscriptions can be switched, and none is saved for this email. Codex and Muse authentication is never changed.") from None
 
 
 def capture_account(store, accounts, selector, plan, args):
@@ -1175,6 +1235,8 @@ Full guide: https://github.com/turbokast/quotahop/blob/main/USAGE.md
                 auth_renewal.stop(store)
                 live_usage.lock_vault(store)
                 message = "Vault locked. The next command needing saved credentials will ask for your passphrase."
+                if set(auth_renewal.saved_states(store).values()) - {"needs_enrollment"}:
+                    message += " Background renewal is off until you run --background start; saved logins expire without it."
                 import login_keyring
                 if login_keyring.enabled():
                     message += " Autostart is still enabled: the login keyring keeps the key. Use --background disable-autostart to remove it."
@@ -1235,7 +1297,7 @@ Full guide: https://github.com/turbokast/quotahop/blob/main/USAGE.md
                 if args.switch is not None:
                     # Resolve the email first so a picker never runs under the switch's locks.
                     entries = account_identity.for_report(live_usage.load_vault(store))
-                    chosen = account_picker.run(lambda sel, plan: account_picker.match(
+                    chosen = account_picker.run(lambda sel, plan: switch_target(
                         accounts, entries, sel, plan or args.plan), args.switch)
                     selector, plan = chosen["id"], chosen["plan"]
                 else:
@@ -1297,9 +1359,11 @@ Full guide: https://github.com/turbokast/quotahop/blob/main/USAGE.md
                 for row in data["accounts"]:
                     if row["id"] in unverified and row["switch_readiness"] == "ready":
                         row["switch_readiness"] = "identity_unverified"
-            data = sort_report(data, args.sort, args.reverse)
+            import auth_renewal
+            data = sort_report(auth_renewal.annotate(store, data), args.sort, args.reverse)
             now = dt.datetime.now(UTC)
-        print(json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) if args.json else render(data, now, verbose=args.verbose, color=color_enabled(args.color)))
+        print(json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) if args.json else render(
+            data, now, verbose=args.verbose, color=color_enabled(args.color), ranked=args.sort == "recommended" and not args.reverse))
         statuses = {a["status"] for a in data["accounts"]}
         return 1 if "error" in statuses else 3 if statuses & {"not_configured", "unsupported"} else 0
     except BrokenPipeError:

@@ -594,6 +594,19 @@ class OwnershipTests(unittest.TestCase):
         self.assertFalse((self.claude / ".oauth_refresh.lock").exists())
         self.assertFalse((self.claude.parent / ".claude.lock").exists())
 
+    def test_switch_then_undo_moves_both_logins_back(self):
+        a, b = oauth("a", 1), oauth("b", 1)
+        self.install("cli_owned", a, b_oauth=b)
+        self.write_cli(a)
+        switch.switch(self.store, self.accounts, "max-b")
+        self.assertEqual(self.cli(), b)
+        states = lambda: [r["state"] for r in renewal.status(self.store, self.accounts)["accounts"]]
+        self.assertEqual(states(), ["ready", "cli_owned"])
+        self.assertIn("Restored", switch.switch(self.store, self.accounts, undo=True)["message"])
+        self.assertEqual(self.cli(), a)
+        self.assertEqual(states(), ["cli_owned", "ready"])
+        self.assertEqual({k: v["state"] for k, v in self.records().items()}, {"max-a": "cli_owned", "max-b": "ready"})
+
 
 if __name__ == "__main__":
     unittest.main()

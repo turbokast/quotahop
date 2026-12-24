@@ -178,7 +178,8 @@ class StorageAndCLITests(unittest.TestCase):
         code, out, err = self.run_cli()
         self.assertEqual(code, 3)
         self.assertEqual(err, "")
-        self.assertEqual(len(out.splitlines()), 15)  # Table plus selection and LIVE/readiness keys.
+        self.assertEqual(len(out.splitlines()), 17)  # Table, how to fill or remove empty rows, and the keys.
+        self.assertIn("--remove NAME", out)
         self.assertIn("usage fetched", out)
         self.assertTrue(out.startswith("╭─ Anthropic "))
         self.assertIn("42%", out)
@@ -225,7 +226,8 @@ class StorageAndCLITests(unittest.TestCase):
         with patch.object(app.Store, "read", observed), patch.object(app.Store, "write") as write:
             self.run_cli()
             write.assert_not_called()
-        self.assertEqual(calls, ["accounts.json", "vault.json"] + [a["id"] + ".json" for a in app.default_accounts()])
+        self.assertEqual(calls, ["accounts.json", "vault.json"] + [a["id"] + ".json" for a in app.default_accounts()]
+                         + ["renewal-status.json"])
 
     def test_terminal_report_never_claims_zero_after_reset(self):
         self.run_cli("--import", "max-1", stdin=json.dumps(snapshot(42)).encode())

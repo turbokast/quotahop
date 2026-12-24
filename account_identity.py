@@ -165,14 +165,15 @@ def choose(accounts, entries, selector, provider, entry, plan=None, name=None, p
         import account_picker
         raise account_picker.Ambiguous(matching if len(matching) > 1 else existing)
     if matching and existing and matching[0]["id"] != existing[0]["id"]:
-        raise UsageError("This login is already captured under another account; use its name/email.")
+        raise UsageError(f"The current login is already saved as {existing[0]['name']}, not the account you named. "
+                         "Sign in to that account first, then capture it. Nothing saved.")
     account = dict((matching or existing or [{}])[0])
     if account and PROVIDERS[account["plan"]] != provider:
         raise UsageError("Selected account belongs to a different provider.")
     if account.get("source") == "cli_current":
         raise UsageError("This Muse row already follows the current CLI login; capture is unnecessary.")
     if "@" in selector and identity.get("email") and selector.casefold() != identity["email"].casefold():
-        raise UsageError("The supplied email differs from the current login's local identity. Nothing saved.")
+        raise UsageError(f"The current login is {identity['email']}, not the email you gave. Sign in to that account first, then capture it. Nothing saved.")
     previous = entries.get(account.get("id"), {})
     if previous:
         old_email, new_email = saved(previous).get("email"), identity.get("email")

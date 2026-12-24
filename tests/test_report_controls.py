@@ -136,6 +136,39 @@ class ResponsiveTests(unittest.TestCase):
         self.assertIn('example.test', output)
         self.assertIn('↻', output)
 
+    def test_80_columns_break_only_the_account_name(self):
+        data = {'selection_checked': True, 'accounts': []}
+        for name, plan in (('sam.whitfield@northlight-studio.example', 'max_20x'), ('priya@example.test', 'team_premium')):
+            item = row(name, 'claude', name, 42, '2026-10-14T02:00:00Z')
+            item.update(plan=plan, selected=False, switch_readiness='ready', status='recent')
+            data['accounts'].append(item)
+        text = app.render(data, NOW, width=80)
+        lines = [[c.strip() for c in l.strip('│').split('│')] for l in text.splitlines() if l.startswith('│')]
+        self.assertEqual([l[0] for l in lines[1:]], ['○ sam.whitfield', '@northlight-studio.example', '○ priya@example.test'])
+        self.assertEqual([l[1] for l in lines[1:]], ['Max 20×', '', 'Team'])
+        self.assertEqual(lines[2][1:], [''] * 4)
+        self.assertEqual(lines[1][2], '42% 1d02')
+
+    def test_problems_name_the_command_that_fixes_them(self):
+        self.data['accounts'][0].update(status='error', live=False, usage=None, error_code='authentication_error')
+        self.data['accounts'][1].update(renewal_state='suspended')
+        self.data['renewal_running'] = False
+        text = ' '.join(app.render(self.data, NOW, width=100).split())
+        for part in ('quotahop --verbose', 'quotahop --capture claude', 'quotahop --background start',
+                     'quotahop --reauth ' + self.data['accounts'][1]['name']):
+            self.assertIn(part, text)
+        self.data['accounts'][0].update(error_code='rate_limited')
+        self.data['renewal_running'] = True
+        text = app.render(self.data, NOW, width=100)
+        self.assertNotIn('--verbose', text)
+        self.assertNotIn('--background start', text)
+
+    def test_ranking_is_explained_only_when_it_is_the_order_shown(self):
+        for item in self.data['accounts']:
+            item.update(status='live', live=True, usage=self.data['accounts'][0]['usage'])
+        self.assertIn('best to use first', app.render(self.data, NOW, width=100, ranked=True))
+        self.assertNotIn('best to use first', app.render(self.data, NOW, width=100))
+
     def test_verbose_retains_exact_local_reset_timestamps(self):
         output = app.render(self.data, NOW, width=80, verbose=True)
         self.assertIn(app.reset_text('2026-10-14T02:00:00Z', NOW), output)
@@ -354,3 +387,31 @@ class RemovalTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual([r["id"] for r in json.loads(out)["accounts"]], ["usable", "almost-empty"])
         retrieve.assert_called_once()
+
+
+class ArgumentHintTests(unittest.TestCase):
+    def test_mistakes_name_our_own_options_and_never_echo_input(self):
+        for argv, expected in ((['--swich', 'SECRET-x'], 'Did you mean --switch?'), (['--switch'], '--switch needs a value.'),
+                               (['--lock', '--setup'], '--setup cannot be combined with --lock.'),
+                               (['--sort', 'SECRET-x'], '--sort does not accept that value.'), (['SECRET-x'], 'arguments. Use --help'),
+                               (['--SECRET-zzzz'], 'arguments. Use --help')):
+            err = io.StringIO()
+            with self.subTest(argv), contextlib.redirect_stderr(err):
+                self.assertEqual(app.main(argv), 2)
+                self.assertIn(expected, err.getvalue())
+                self.assertNotIn('SECRET', err.getvalue())
+
+
+class SwitchTargetTests(unittest.TestCase):
+    def test_codex_and_muse_rows_are_never_offered(self):
+        import account_picker
+        email = 'sam@example.test'
+        rows = [{'id': plan.replace('_', '-'), 'name': email, 'plan': plan} for plan in ('codex', 'max_20x', 'muse_code')]
+        self.assertEqual(app.switch_target(rows, {}, email, None)['plan'], 'max_20x')
+        with self.assertRaises(account_picker.Ambiguous) as caught:
+            app.switch_target(rows + [{'id': 'team-1', 'name': email, 'plan': 'team_premium'}], {}, email, None)
+        self.assertEqual([a['plan'] for a in caught.exception.candidates], ['max_20x', 'team_premium'])
+        with self.assertRaisesRegex(app.UsageError, 'Only Claude'):
+            app.switch_target([rows[0], rows[2]], {}, email, None)
+        with self.assertRaisesRegex(app.UsageError, 'No saved subscription'):
+            app.switch_target(rows, {}, 'nobody@example.test', None)

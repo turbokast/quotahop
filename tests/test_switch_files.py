@@ -204,15 +204,52 @@ class UndoTests(Base):
         self.store.write(switch.BACKUP, live.encrypt_vault({}, b'x' * 32, SALT), replace=True)
         self.assertIn('No readable', check())
 
-    def test_undo_never_reinstalls_a_login_quotahop_renews_again(self):
-        # The copy in the undo record is older: using it would sign the account out.
+    def held(self, **fields):
+        """max-1's login is renewed by QuotaHop, and is the one the undo record names."""
         oauth = self.enrolled_claude()
-        self.backup(claudeAiOauth=oauth)
+        self.backup(claudeAiOauth=oauth, **fields)
+        return oauth
+
+    def test_undo_returns_to_a_login_quotahop_renews_again(self):
+        oauth = self.held()
+        result = self.undo()
+        self.assertTrue(result['changed'])
+        self.assertEqual(result['account_id'], 'max-1')
+        self.assertIn('Restored', result['message'])
+        self.assertEqual(json.loads(self.creds.read_text())['claudeAiOauth'], oauth)
+        self.assertEqual(renewal.records(self.store, KEY)['max-1']['state'], 'cli_owned')
+        self.assertFalse((self.store.path / switch.BACKUP).exists())
+
+    def test_undo_after_a_renewal_uses_the_new_copy_not_the_dead_one(self):
+        live_copy = self.enrolled_claude()
+        old = {**live_copy, 'accessToken': 'FAKE-DEAD-ACCESS', 'refreshToken': 'FAKE-DEAD-REFRESH'}
+        ids = profile()
+        for name, fields in {'row noted at the switch': {'account_id': 'max-1'},
+                             'same account and organisation': {'oauthAccount': {
+                                 'accountUuid': ids['account']['uuid'], 'organizationUuid': ids['organization']['uuid']}}}.items():
+            with self.subTest(name):
+                self.creds.write_bytes(self.original_creds)
+                self.meta.write_bytes(self.original_meta)
+                saved = renewal.records(self.store, KEY)
+                saved['max-1'].update(state='ready', ownership='private')
+                saved['max-1']['entry']['claude_identity'] = saved_refresh.binding(
+                    {'accountUuid': ids['account']['uuid'], 'organizationUuid': ids['organization']['uuid']})
+                self.store.write(renewal.REGISTRY, renewal.seal(saved, KEY), replace=True)
+                self.backup(claudeAiOauth=old, **fields)
+                self.assertTrue(self.undo()['changed'])
+                self.assertEqual(self.token(), live_copy['accessToken'])
+
+    def test_undo_to_a_held_login_refuses_after_another_sign_in_and_previews(self):
+        self.held(installed_token='FAKE-SOMETHING-ELSE')
         before = self.files()
         with self.assertRaises(live.LiveError) as caught:
             self.undo()
-        self.assertIn('maintained by QuotaHop again', str(caught.exception))
+        self.assertIn('changed since the switch', str(caught.exception))
+        self.held()
+        self.assertFalse(self.undo(dry_run=True)['changed'])
         self.assertEqual(self.files(), before)
+        self.assertTrue((self.store.path / switch.BACKUP).exists())
+        self.assertEqual(renewal.records(self.store, KEY)['max-1']['state'], 'ready')
 
     def test_undo_dry_run_keeps_the_record(self):
         self.switch()

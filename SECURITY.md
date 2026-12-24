@@ -62,7 +62,8 @@ release branches at present.
   unattributed login is never taken. Captures still copy access tokens only.
   Renewal copies of Claude Code's grants are encrypted in the renewal registry.
   The switch undo record also holds the outgoing refresh token (encrypted) and goes
-  stale once QuotaHop renews that grant; undo refuses if QuotaHop holds it again.
+  stale once QuotaHop renews that grant; undo then switches back with
+  QuotaHop's current copy instead of the record's.
 - Usage clients restrict endpoint paths and methods. No inference is performed.
   Muse CLI quota retrieval uses an explicitly selected bootstrap POST, whose
   server-side behaviour is not guaranteed to remain read-only.

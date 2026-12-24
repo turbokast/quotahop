@@ -92,16 +92,6 @@ class Source:
 QUIET_SYNC = {"not_fresh", "older_copy", "account_changed"}
 
 
-def renewal_states(store):
-    """Public renewal status only (no grants); missing/invalid status is ignored."""
-    try:
-        status = store.read("renewal-status.json")
-        return {r["id"]: r["state"] for r in status.get("accounts", [])
-                if isinstance(r, dict) and isinstance(r.get("id"), str) and isinstance(r.get("state"), str)}
-    except (FileNotFoundError, AttributeError, app.UsageError, ValueError, TypeError):
-        return {}
-
-
 def collect(path, accounts, entries, jobs, sort, reverse, *, vault_key=None):
     with app.Store(path) as store:
         notes = []
@@ -112,16 +102,8 @@ def collect(path, accounts, entries, jobs, sort, reverse, *, vault_key=None):
         data = app.concurrent_report(accounts, store, dt.datetime.now(app.UTC), entries, jobs)
         data = credential_state.annotate(data, entries, before,
                                          credential_state.current(accounts, entries), dt.datetime.now(app.UTC))
-        states = renewal_states(store)
-        if states:
-            import auth_renewal
-            try:
-                data["renewal_running"] = auth_renewal.running(store)
-            except live.LiveError:
-                data["renewal_running"] = False
-        for row in data["accounts"]:
-            if row["id"] in states:
-                row["renewal_state"] = states[row["id"]]
+        import auth_renewal
+        auth_renewal.annotate(store, data)
         problems = [n["message"] for n in notes if n.get("state") == "source_unavailable"
                     and n.get("code") not in QUIET_SYNC]
         if problems:
@@ -341,17 +323,20 @@ def summary_lines(data, width, now, selected_provider=None):
                 result.append((f"  {label:<8}{text}", "muted"))
     if any(r.get('status') == 'recent' for r in data['accounts']):
         result.append(("~ recent check · at most 60s", "muted"))
+    notes = []
     renewal = collections.Counter(r.get("renewal_state") for r in data["accounts"])
     if data.get("renewal_running") is False:
-        result.append(("! Renewal off: quotahop --background start", "high"))
+        notes.append(("! Renewal off: quotahop --background start", "high"))
     if renewal["blocked"]:
-        result.append((f"! Renewal paused ({renewal['blocked']}): CLI or network", "warn"))
+        notes.append((f"! Renewal paused ({renewal['blocked']}): CLI or network", "warn"))
     if renewal["retrying"]:
-        result.append((f"~ Renewal retrying ({renewal['retrying']}): automatic", "warn"))
+        notes.append((f"~ Renewal retrying ({renewal['retrying']}): automatic", "warn"))
     if renewal["suspended"] or renewal["in_flight"]:
-        result.append((f"! Renewal stopped ({renewal['suspended'] + renewal['in_flight']}): quotahop --reauth EMAIL", "warn"))
+        notes.append((f"! Renewal stopped ({renewal['suspended'] + renewal['in_flight']}): quotahop --reauth EMAIL", "warn"))
     if data.get("cli_sync_problem"):
-        result.append(("! CLI sync: " + data["cli_sync_problem"], "warn"))
+        notes.append(("! CLI sync: " + data["cli_sync_problem"], "warn"))
+    # Wrapped, not clipped: most of these end in the command that puts it right.
+    result += [(part, style) for text, style in notes for part in app.wrap_cells(text, max(1, width))]
     return [(clip(text, max(0, width)), style) for text, style in result]
 
 
@@ -540,7 +525,7 @@ def _screen(screen, source, interval, jobs, sort, reverse, color):
             if confirmation:
                 footers = ["Enter confirm · Esc cancel"]
             if details and len(body) > visible:
-                footers[1] = f"↑↓ {scroll + 1}–{min(len(body), scroll + visible)}/{len(body)} · r refresh · d details"
+                footers[1] = f"↑↓ {scroll + 1}–{min(len(body), scroll + visible)}/{len(body)} · r check · d less"
             for y, text in enumerate(footers, max(0, height - footer_count)):
                 try:
                     screen.addstr(y, 0, clip(text, width), curses.A_DIM)

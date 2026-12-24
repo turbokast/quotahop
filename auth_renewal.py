@@ -342,8 +342,12 @@ def commit_claude_handoff(store, key, ident, entry):
     healthy(item)
     store.write(REGISTRY, seal(saved, key), replace=True)
     from claude_usage import validate_accounts
-    accounts = validate_accounts(store.read('accounts.json'))
-    store.write(STATUS, public_status(accounts, saved, active=running(store)), replace=True)
+    write_status(store, key, validate_accounts(store.read('accounts.json')))
+
+
+def write_status(store, key, accounts):
+    """Publish the states as saved now, without waiting for the worker's next cycle."""
+    store.write(STATUS, public_status(accounts, records(store, key), active=running(store)), replace=True)
 
 
 def forget_locked(store, key, ident):
@@ -479,7 +483,7 @@ def public_status(accounts, saved, *, active=False):
         mode = 'expiry_tracking' if provider == 'muse_code' else 'automatic_renewal'
         if state in ('cli_owned', 'legacy_hold'):
             mode = 'cli_renewal' if state == 'cli_owned' else 'renewal_hold'
-        rows.append({'id': account['id'], 'name': account['name'], 'provider': provider, 'state': state, 'mode': mode,
+        rows.append({'id': account['id'], 'name': account['name'], 'plan': account['plan'], 'provider': provider, 'state': state, 'mode': mode,
                      'next_at': item['next_at'] if item and state in ('ready', 'blocked', 'retrying') else None,
                      'expires_at': item['entry']['expires_at'] if item else None,
                      **({'signin_expires_at': signin_expiry(item)} if signin_expiry(item) is not None else {}),
@@ -507,7 +511,7 @@ def status(store, accounts):
     # Removed accounts never remain in status output; freshly added rows appear.
     old = {a['id']: a for a in result.get('accounts', []) if a.get('id') in configured}
     defaults = public_status(accounts, {})['accounts']
-    result['accounts'] = [{**old[a['id']], 'name': a['name']}
+    result['accounts'] = [{**old[a['id']], 'name': a['name'], 'plan': a['plan']}
                           if a['id'] in old and old[a['id']].get('provider') == a['provider'] and old[a['id']].get('state') != 'unsupported' else a
                           for a in defaults]
     result['running'] = active
@@ -519,6 +523,31 @@ def status(store, accounts):
     result['message'] = ('Independent sign-in is running in another terminal.' if result.get('operation') == 'enrollment'
                          else 'Background renewal running; vault key held in memory.') if active else 'Background renewal stopped; no automatic renewal is running.'
     return result
+
+
+def saved_states(store):
+    """Public renewal states by account ID (no grants); missing/invalid status is ignored."""
+    import claude_usage as app
+    try:
+        value = store.read(STATUS)
+        return {r['id']: r['state'] for r in value.get('accounts', [])
+                if isinstance(r, dict) and isinstance(r.get('id'), str) and isinstance(r.get('state'), str)}
+    except (OSError, AttributeError, ValueError, TypeError, live.LiveError, app.UsageError):
+        return {}
+
+
+def annotate(store, data):
+    """Add each row's renewal state, and whether the worker those logins need is running."""
+    states = saved_states(store)
+    for row in data['accounts']:
+        if row['id'] in states:
+            row['renewal_state'] = states[row['id']]
+    if any(row.get('renewal_state') in ('ready', 'blocked', 'retrying', 'cli_owned', 'legacy_hold') for row in data['accounts']):
+        try:
+            data['renewal_running'] = running(store)
+        except live.LiveError:
+            data['renewal_running'] = False
+    return data
 
 
 def explicitly_stopped(store):
@@ -767,7 +796,7 @@ def worker(data_dir, key_fd, ready_fd):
 
 
 def render_status(value):
-    from claude_usage import duration
+    from claude_usage import PLANS, duration
     lines = [value['message']]
     for row in value.get('accounts', []):
         label = row['state'].replace('_', ' ')
@@ -781,7 +810,9 @@ def render_status(value):
             label += (' · ! sign-in ends in ' if left <= SIGNIN_WARN else ' · sign-in ends in ') + duration(max(0, left))
         elif row['state'] == 'suspended' and row.get('reason'):
             label += f" ({row['reason'].replace('_', ' ')}): quotahop --reauth EMAIL"
-        lines.append(f"  {row['name']}: {label}")
+        # One email can hold several subscriptions; the plan tells them apart.
+        plan = f" · {PLANS[row['plan']]}" if row.get('plan') in PLANS else ''
+        lines.append(f"  {row['name']}{plan}: {label}")
     return '\n'.join(lines)
 
 

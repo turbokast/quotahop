@@ -153,6 +153,9 @@ def read_access_token(path, provider="claude", *, include_identity=True, include
         if identity:
             entry["identity"] = identity
         return entry
+    except FileNotFoundError:
+        name, command = ("Codex", "codex") if provider == "codex" else ("Claude Code", "claude")
+        raise LiveError("credential_missing", f"No {name} login file found. Sign in with the {command} command first, then try again. No files were changed.") from None
     except OSError:
         raise LiveError("credential_read_error", "Cannot read credential source safely; no files were changed.") from None
 

@@ -37,8 +37,10 @@ raw units because their currency/scale is not a verified API contract.
 
 The report adapts to terminal width: full columns where they fit, compact
 usage/reset columns otherwise, and stacked rows below 76 columns. Names wrap
-without truncation. Compact resets show time remaining; `--verbose` includes
-exact local timestamps.
+without truncation. Compact resets show time remaining, shortened on narrow
+terminals (`2h13` is 2 hours 13 minutes, `1d23` is 1 day 23 hours); `--verbose`
+includes exact local timestamps. Below the table, `!` lines warn that background
+renewal is off or has stopped for a subscription, with the command to fix it.
 
 Status glyphs are `● LIVE`, `◷ RECENT`, `✕ ERROR`, `◷ SNAPSHOT`, and
 `○ NOT_CONFIGURED`. `● LIVE ✓` additionally marks a Claude switching candidate;
@@ -217,7 +219,7 @@ Warnings at the foot of the summary:
 
 | Warning | Meaning |
 |---|---|
-| `! Renewal off: quotahop --background start` | The worker is not running. |
+| `! Renewal off: quotahop --background start` | The worker is not running, so saved logins will expire. |
 | `! Renewal paused (n): CLI or network` | n grants are `blocked`; see [builds](#native-builds-and-sandbox). |
 | `~ Renewal retrying (n): automatic` | n grants had a renewal fail part way and are being retried automatically; nothing to do. |
 | `! Renewal stopped (n): quotahop --reauth EMAIL` | n grants are `suspended`; see [recovery](#recovery-and-re-enrollment). |
@@ -560,11 +562,12 @@ expires, sign in through Claude Code and QuotaHop adopts the new login as above.
 The last pre-switch Claude auth fields are saved in the separate encrypted
 `.usage-data/switch-backup.json` before either file changes. It includes the
 outgoing refresh token when present, solely for restoration, and never contains
-Design or MCP credentials. `--undo-switch` makes no network request and restores
-only those two fields. It refuses if a later login changed the installed access
-token, and refuses if QuotaHop again holds the saved refresh token
-(`Use --switch EMAIL instead`): the record's copy goes stale once QuotaHop
-renews that grant. A successful undo deletes the record; another switch replaces
+Design or MCP credentials. `--undo-switch` refuses if a later login changed the
+installed access token. If QuotaHop holds the previous login again (the normal
+case after a switch), the record's copy goes stale once that login is renewed,
+so undo switches back to that subscription with its latest copy, under the same
+checks as `--switch`. Otherwise it makes no network request and restores only
+those two fields from the record. A successful undo deletes the record; another switch replaces
 it. Reports never read it. Nothing is revoked server-side.
 
 ### Automatic switching at a usage limit

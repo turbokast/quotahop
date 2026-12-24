@@ -98,6 +98,16 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(app.error_label({'error_code': 'duplicate_account'}), 'DUPLICATE')
         self.assertEqual(app.error_label({'error_code': 'token_expired'}), 'EXPIRED')
 
+    def test_warnings_show_their_whole_command_at_the_panels_own_width(self):
+        data = fixture()
+        data['renewal_running'] = False
+        data['accounts'][0]['renewal_state'] = 'suspended'
+        lines = [s for s, _ in panel.summary_lines(data, 31, NOW)]
+        self.assertLessEqual(max(map(app.display_width, lines)), 31)
+        text = ' '.join(lines)
+        self.assertIn('quotahop --background start', text)
+        self.assertIn('quotahop --reauth EMAIL', text)
+
     def test_countdown(self):
         for seconds, expected in ((-1, 'due'), (30, '<1m'), (600, '10m'), (3900, '1h05'), (90000, '1d01')):
             self.assertEqual(panel.countdown((NOW + dt.timedelta(seconds=seconds)).isoformat(), NOW), expected)

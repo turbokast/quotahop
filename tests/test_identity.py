@@ -159,7 +159,7 @@ class CaptureIdentityTests(unittest.TestCase):
         before = self.store.read("accounts.json")
         code, out = self.cli("--capture", "other@example.test", "--plan", "team_premium", "--credential-file", str(self.source), "--json")
         self.assertEqual(code, 2)
-        self.assertIn("differs", out)
+        self.assertIn("not the email you gave", out)
         self.assertFalse((self.root / "data/vault.json").exists())
         self.assertEqual(self.store.read("accounts.json"), before)
 
