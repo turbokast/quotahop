@@ -137,7 +137,8 @@ herdr plugin action invoke turbokast.quotahop.open
 ```
 
 The 32-column panel shows **remaining usage for Active and Next** subscriptions
-per provider, with separate five-hour and weekly percentages. It refreshes every
+per provider, with separate five-hour and weekly percentages and the account name
+and plan each belongs to (fewer names in a short pane). It refreshes every
 60 seconds while open. Focus it and press `u` to unlock,
 `r` to refresh, `d` for details, `p` to pause, or `q` to close. Use ↑/↓ to select a
 provider, Enter to preview its Next account, and Enter again to confirm a Claude

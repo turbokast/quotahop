@@ -190,7 +190,11 @@ Esc cancels. Codex and Muse switching is unavailable. `d` toggles full details.
 
 Per provider the panel shows **Active** (the subscription matching the current
 CLI credentials) and **Next** (the best usable alternative, using the CLI
-ranking), with five-hour and weekly remaining percentages. Codex rows are
+ranking), with five-hour and weekly remaining percentages. Under each is whose
+quota it is: the account name and plan, shortened with `…` (Codex and Muse show
+the plan their provider reports). In a short pane only the selected provider is
+named, or none, so that names never push out a quota or a warning; `d` always
+shows every name in full. Codex rows are
 matched by ChatGPT account ID; Claude rows by access token.
 
 | Label | Meaning |

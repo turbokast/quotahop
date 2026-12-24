@@ -123,10 +123,76 @@ class RenderTests(unittest.TestCase):
         self.assertIn('58%', text)
         self.assertIn('36%', text)
         self.assertNotIn('42%', text)
-        self.assertNotIn('Max 1', text)
-        self.assertNotIn('@', text)
         self.assertNotIn('reset', text)
-        self.assertLessEqual(len(text.splitlines()), 12)
+        self.assertLessEqual(len(text.splitlines()), 17)
+
+    def summary(self, data, width=31, provider='claude', height=None):
+        return [s for s, _ in panel.lines(data, width, NOW, selected_provider=provider, height=height)]
+
+    def test_summary_names_the_account_and_plan_under_each_line(self):
+        data = fixture()
+        active, following = data['accounts'][0], data['accounts'][4]
+        active['name'] = 'sam.whitfield@northlight-studio.example'
+        following.update(name='priya@example.test')
+        following['usage']['seven_day']['utilization'] = 1
+        for row in data['accounts']:
+            if row['provider'] == 'claude' and row not in (active, following):
+                row['switch_readiness'] = 'expired'
+        data['accounts'][-2].update(selected=True, reported_plan='pro')
+        data['accounts'][-1].update(selected=True, reported_plan=None)
+        rows = self.summary(data)
+        self.assertLessEqual(max(map(app.display_width, rows)), 31)
+        plans = {'max_20x': 'Max', 'team_premium': 'Team'}
+        at = next(i for i, s in enumerate(rows) if 'Claude' in s)
+        self.assertTrue(rows[at + 1].startswith('  Active'))
+        self.assertEqual(rows[at + 2], '    sam.whitfield@northl… · Max')
+        self.assertTrue(rows[at + 3].startswith('  Next'))
+        self.assertEqual(rows[at + 4], '    priya@example.test · ' + plans[following['plan']])
+        self.assertIn('    coder@example.test · Pro', rows)
+        self.assertIn('    muse@example.test', rows)  # No plan reported, none claimed.
+
+    def test_summary_names_that_differ_only_at_the_end_stay_apart(self):
+        data = fixture()
+        for i, row in enumerate(data['accounts'][:7]):
+            row['name'] = f'subscriptions@long-company-name-{i}.example'
+        named = [s for s in self.summary(data) if 'subscr' in s]
+        self.assertEqual(len(named), 2)
+        self.assertNotEqual(named[0].split(' · ')[0], named[1].split(' · ')[0])
+        self.assertLessEqual(max(map(app.display_width, named)), 31)
+
+    def test_short_pane_drops_names_before_quotas_and_warnings(self):
+        data = fixture()
+        data['renewal_running'] = False
+        bare = len(self.summary(data, height=0))
+        full = self.summary(data)
+        names = lambda rows: [s for s in rows if s.startswith('    ')]
+        self.assertGreater(len(full), bare)
+        for height in range(len(full) + 3):
+            rows = self.summary(data, height=height)
+            self.assertLessEqual(len(rows), max(height, bare))
+            self.assertIn('--background start', ' '.join(rows))
+            self.assertEqual([s for s in rows if s not in names(rows)], self.summary(data, height=0))
+        some = names(self.summary(data, height=bare + 3))
+        self.assertEqual(len(some), 2)  # Only the provider under the cursor.
+        self.assertTrue(all(s.endswith((' · Max', ' · Team')) for s in some))
+        self.assertEqual(names(self.summary(data, height=len(full) + 1)), names(full))
+
+    def test_names_do_not_flicker_when_the_recent_check_line_comes_and_goes(self):
+        data, recent = fixture(), fixture()
+        recent['accounts'][0].update(status='recent', live=False)
+        for height in range(30):
+            named = [[s for s in self.summary(d, height=height) if s.startswith('    ')] for d in (data, recent)]
+            self.assertEqual(*named)
+
+    def test_unverified_or_missing_accounts_are_not_named(self):
+        data = fixture()
+        data['accounts'] = [data['accounts'][-2]]
+        data['accounts'][0]['selected'] = None
+        rows = self.summary(data, provider='codex')
+        self.assertIn('Unverified', rows[1])
+        self.assertIn('Saved?', rows[2])
+        self.assertEqual(rows[3], '    coder@example.test')
+        self.assertEqual(len(rows), 4)
 
     def test_next_uses_recommendation_and_excludes_unusable_accounts(self):
         rows = fixture()['accounts'][:7]

@@ -89,6 +89,10 @@ shows that account's quota without claiming it is active, and with several,
 after a label marks a reused recent check. Snapshots and failed retrievals are
 never presented as available quota.
 
+Under each line is the account and plan it belongs to, shortened with `…`. A short
+pane names only the selected provider, or none; `d` shows every name in full.
+Emails are therefore visible in screen recordings and shared screens.
+
 When no alternative qualifies, Next explains why: `No other sub`,
 `All N expired · re-enroll`, `Expired · renewing`, `Expired · renewal paused`,
 `Throttled · quota unknown`, `Check failed · quota unknown`,

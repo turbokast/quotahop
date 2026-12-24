@@ -18,6 +18,7 @@ import vault_cache
 
 
 LOCK_FILE = "panel-lock.json"
+SHORT_PLANS = {"max_20x": "Max", "team_premium": "Team", "codex": "Codex", "muse_code": "Muse"}
 
 
 def lock_panels(store):
@@ -290,7 +291,54 @@ def refresh_delay(data, interval, now):
     return max(cooldown(data), min([interval] + [max(5, s) for s in remaining]))
 
 
-def summary_lines(data, width, now, selected_provider=None):
+def clip_middle(value, width):
+    """Keep both ends, for names that only differ near the end."""
+    value = clip(value, app.display_width(value))  # Drops control characters.
+    if app.display_width(value) <= width or width < 3:
+        return clip(value, width)
+    tail = ""
+    for char in reversed(value):
+        if app.display_width(char + tail) > (width - 1) // 2:
+            break
+        tail = char + tail
+    return clip(value, width - app.display_width(tail)) + tail
+
+
+def plan_name(row):
+    """Short plan beside a name; for Codex and Muse only what the provider reported."""
+    if row["provider"] == "claude":
+        return SHORT_PLANS[row["plan"]]
+    plan = (row.get("reported_plan") or "").removeprefix(SHORT_PLANS[row["plan"]] + " ")
+    return clip(plan[:1].upper() + plan[1:], 10)
+
+
+def owner_line(row, rows, width):
+    """Whose quota a summary line shows. The plan stays whole; the name gives way."""
+    plan = plan_name(row)
+    suffix = " · " + plan if plan else ""
+    room = width - 4 - app.display_width(suffix)
+    if room < 8:
+        suffix, room = "", max(0, width - 4)
+    name = clip(row["name"], room)
+    if any(r["name"] != row["name"] and clip(r["name"], room) == name for r in rows):
+        name = clip_middle(row["name"], room)
+    return ("    " + name + suffix, "muted")
+
+
+def summary_lines(data, width, now, selected_provider=None, height=None):
+    """Names under every line if they fit the height, else only for the selected
+    provider, else none: a name must never push a quota or a warning off the pane."""
+    providers = {r["provider"] for r in data["accounts"]}
+    # Count the "recent check" line even when absent: it comes and goes every minute.
+    spare = 0 if any(r.get("status") == "recent" for r in data["accounts"]) else 1
+    for named in (providers, providers & {selected_provider}):
+        result = summary_rows(data, width, now, selected_provider, named)
+        if height is None or len(result) + spare <= height:
+            return result
+    return summary_rows(data, width, now, selected_provider, ())
+
+
+def summary_rows(data, width, now, selected_provider, named):
     result = []
     for provider, title in (("codex", "Codex"), ("claude", "Claude"), ("muse_code", "Muse")):
         rows = [r for r in data["accounts"] if r["provider"] == provider]
@@ -321,6 +369,8 @@ def summary_lines(data, width, now, selected_provider=None):
                         "Usage unknown" if row else "Unverified" if label == "Active" else
                         unavailable_reason([r for r in rows if active is None or r['id'] != active['id']], now))
                 result.append((f"  {label:<8}{text}", "muted"))
+            if row is not None and provider in named:
+                result.append(owner_line(row, rows, width))
     if any(r.get('status') == 'recent' for r in data['accounts']):
         result.append(("~ recent check · at most 60s", "muted"))
     notes = []
@@ -340,9 +390,9 @@ def summary_lines(data, width, now, selected_provider=None):
     return [(clip(text, max(0, width)), style) for text, style in result]
 
 
-def lines(data, width, now, *, details=False, selected_provider=None):
+def lines(data, width, now, *, details=False, selected_provider=None, height=None):
     if data and data.get("accounts") and not details:
-        return summary_lines(data, width, now, selected_provider)
+        return summary_lines(data, width, now, selected_provider, height)
     return detail_lines(data, width, now, details=details)
 
 
@@ -358,7 +408,7 @@ def detail_lines(data, width, now, *, details=False):
         result.append((title.upper() + " · used % / reset", "group"))
         for row in rows:
             marker = "▶" if row.get("selected") is True else "○" if row.get("selected") is False else "?"
-            plan = {"max_20x": "Max", "team_premium": "Team", "codex": "Codex", "muse_code": "Muse"}[row["plan"]]
+            plan = SHORT_PLANS[row["plan"]]
             name = f"{marker} {row['name']}"
             usage = row.get("usage") or {}
             used = [w.get("utilization") for w in (usage.get("five_hour"), usage.get("seven_day")) if w]
@@ -486,10 +536,12 @@ def _screen(screen, source, interval, jobs, sort, reverse, color):
                 selected_provider = providers[0]
             if confirmation:
                 import panel_switch
+                footer_count = 1
                 body = panel_switch.confirmation_lines(confirmation, width)
             else:
-                body = lines(data, width, utc, details=details, selected_provider=selected_provider)
-            footer_count = 1 if confirmation else 3
+                footer_count = 3
+                body = lines(data, width, utc, details=details, selected_provider=selected_provider,
+                             height=max(0, height - 2 - footer_count))
             visible = max(0, height - 2 - footer_count)
             scroll = min(max(0, scroll), max(0, len(body) - visible))
             if not details and not confirmation and visible >= 3:
