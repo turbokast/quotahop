@@ -566,7 +566,8 @@ Design or MCP credentials. `--undo-switch` refuses if a later login changed the
 installed access token. If QuotaHop holds the previous login again (the normal
 case after a switch), the record's copy goes stale once that login is renewed,
 so undo switches back to that subscription with its latest copy, under the same
-checks as `--switch`. Otherwise it makes no network request and restores only
+checks as `--switch`. It refuses if that login has stopped renewing, or was
+forgotten or removed after QuotaHop renewed it. Otherwise it makes no network request and restores only
 those two fields from the record. A successful undo deletes the record; another switch replaces
 it. Reports never read it. Nothing is revoked server-side.
 

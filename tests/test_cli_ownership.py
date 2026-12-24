@@ -605,6 +605,28 @@ class OwnershipTests(unittest.TestCase):
         self.assertIn("Restored", switch.switch(self.store, self.accounts, undo=True)["message"])
         self.assertEqual(self.cli(), a)
         self.assertEqual(states(), ["cli_owned", "ready"])
+        self.assertFalse((self.store.path / switch.BACKUP).exists())
+        self.assertEqual({k: v["state"] for k, v in self.records().items()}, {"max-a": "cli_owned", "max-b": "ready"})
+
+    def test_undo_that_failed_half_way_can_be_tried_again(self):
+        a, b = oauth("a", 1), oauth("b", 1)
+        self.install("cli_owned", a, b_oauth=b)
+        self.write_cli(a)
+        switch.switch(self.store, self.accounts, "max-b")
+        record = self.store.read(switch.BACKUP)
+        real, failed = switch.JsonFile.write, []
+
+        def write(file, *args):
+            if file.path == self.meta and not failed:
+                failed.append(1)
+                raise OSError("fake disk full")
+            return real(file, *args)
+        with patch.object(switch.JsonFile, "write", write), self.assertRaises(live.LiveError):
+            switch.switch(self.store, self.accounts, undo=True)
+        self.assertEqual(self.cli(), b)
+        self.assertEqual(self.store.read(switch.BACKUP), record)
+        self.assertTrue(switch.switch(self.store, self.accounts, undo=True)["changed"])
+        self.assertEqual(self.cli(), a)
         self.assertEqual({k: v["state"] for k, v in self.records().items()}, {"max-a": "cli_owned", "max-b": "ready"})
 
 

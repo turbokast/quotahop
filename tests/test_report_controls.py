@@ -158,10 +158,14 @@ class ResponsiveTests(unittest.TestCase):
                      'quotahop --reauth ' + self.data['accounts'][1]['name']):
             self.assertIn(part, text)
         self.data['accounts'][0].update(error_code='rate_limited')
+        self.data['accounts'][1].update(renewal_state='in_flight')
         self.data['renewal_running'] = True
         text = app.render(self.data, NOW, width=100)
         self.assertNotIn('--verbose', text)
         self.assertNotIn('--background start', text)
+        self.assertNotIn('Renewal stopped', text)  # A renewal that is under way is not a problem.
+        self.data['accounts'][1].update(renewal_state='suspended', name='Work Max')
+        self.assertIn("--reauth 'Work Max'", ' '.join(app.render(self.data, NOW, width=100).split()))
 
     def test_ranking_is_explained_only_when_it_is_the_order_shown(self):
         for item in self.data['accounts']:

@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 import sys
@@ -881,10 +882,10 @@ def render(data, now, *, verbose=False, color=False, width=None, ranked=False):
     if data.get("renewal_running") is False:
         lines.extend(paint(part, '31') for part in wrap_cells(
             '! Background renewal is off, so saved logins will expire. Start it: quotahop --background start', width))
-    stopped = [a for a in data["accounts"] if a.get("renewal_state") in ("suspended", "in_flight")]
+    stopped = [a for a in data["accounts"] if a.get("renewal_state") == "suspended"]
     for row in stopped:
         lines.extend(paint(part, '33') for part in wrap_cells(
-            f"! Renewal stopped for {row['name']} · {PLANS[row['plan']]}. Sign in again: quotahop --reauth {row['name']}", width))
+            f"! Renewal stopped for {row['name']} · {PLANS[row['plan']]}. Sign in again: quotahop --reauth {shlex.quote(row['name'])}", width))
     if show_selection:
         if ranked and any(sum(a["provider"] == p and current_usage(a, now) for a in data["accounts"]) > 1 for p in PROVIDER_GROUPS):
             lines += [''] + wrap_cells('Each group is listed best to use first.', width)

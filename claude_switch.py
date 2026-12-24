@@ -295,24 +295,43 @@ def read_backup(store, key, paths_now):
         fail("No readable encrypted switch undo record is available.")
 
 
-def returned_to(accounts, saved, backup):
-    """The saved Claude row whose renewable login is the one in this undo record.
+def returned_to(accounts, entries, saved, backup):
+    """The saved Claude row that now holds this undo record's login, if any.
 
-    Its copy in the record goes stale as soon as QuotaHop renews it, so the
+    The record's copy goes stale as soon as QuotaHop renews that login, so the
     refresh token alone cannot tell: the row noted at the switch, or the same
-    account and organisation, counts too.
+    account and organisation, counts too. Refuses when the login went back to
+    QuotaHop and no usable copy is left, rather than reinstall a dead one.
     """
     old, refresh = backup["oauthAccount"], backup["claudeAiOauth"].get("refreshToken")
     identity = {"account_uuid": old.get("accountUuid"), "organization_uuid": old.get("organizationUuid")}
+    label = account_identity.extract(email=old.get("emailAddress")).get("email", "EMAIL")
+    noted = backup.get("account_id")
     rows = {a["id"]: saved[a["id"]] for a in accounts
             if a["plan"] in ("max_20x", "team_premium") and a["id"] in saved}
+    holder = None
     for test in (lambda ident, item: bool(refresh) and item["auth"].get("claudeAiOauth", {}).get("refreshToken") == refresh,
-                 lambda ident, item: item["state"] != "suspended" and ident == backup.get("account_id"),
-                 lambda ident, item: item["state"] != "suspended" and item["entry"].get("claude_identity") == identity):
+                 lambda ident, item: ident == noted,
+                 lambda ident, item: item["entry"].get("claude_identity") == identity):
         found = [ident for ident, item in rows.items() if test(ident, item)]
         if len(found) == 1:
-            return found[0]
-    return None
+            holder = found[0]
+            break
+    if holder is None:
+        # Forgotten or removed since. An unchanged access token proves that
+        # QuotaHop never renewed the login, so the record's copy is still good.
+        if noted is not None and entries.get(noted, {}).get("access_token") != backup["claudeAiOauth"].get("accessToken"):
+            fail(f"QuotaHop no longer holds the previous login ({label}) and the undo copy may be outdated. No authentication changed. Sign in to it again in Claude Code.")
+        return None
+    state = rows[holder]["state"]
+    if state == "in_flight":
+        fail(f"The previous login ({label}) is being renewed right now. No authentication changed. Try again in a minute.")
+    if state not in ("ready", "cli_owned", "legacy_hold"):
+        fail(f"The previous login ({label}) can no longer renew, so going back would sign Claude Code out. No authentication changed. Sign in to it again with --reauth {label}, then use --switch {label}.")
+    expiry = rows[holder]["entry"].get("expires_at")
+    if state == "ready" and expiry is not None and expiry <= time.time() + 60:
+        fail(f"The previous login ({label}) is waiting to be renewed. No authentication changed. Run --background start, wait a minute, then use --undo-switch again.")
+    return holder
 
 
 def recommended_account(store, accounts, entries, plan=None, jobs=4, exclude=frozenset()):
@@ -371,11 +390,11 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
         import auth_renewal
         import cli_ownership
         credential_path, metadata_path = paths()
-        backup = None
+        backup = record = None
         restored = False
         if undo:
             backup = read_backup(store, key, (credential_path, metadata_path))
-            holder = returned_to(accounts, auth_renewal.records(store, key), backup)
+            holder = returned_to(accounts, entries, auth_renewal.records(store, key), backup)
             if holder is not None:
                 # QuotaHop renews that login again, so the record's copy may be
                 # dead. Undo by switching to the row, with its latest login.
@@ -384,9 +403,10 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
                     stack.callback(file.close)
                     current = live.json_object(file.read()[0]).get("claudeAiOauth")
                 if not isinstance(current, dict) or current.get("accessToken") != backup["installed_token"]:
-                    fail("Claude authentication changed since the switch; undo refused to avoid overwriting it.")
+                    fail("Claude authentication changed since the switch; undo refused to avoid overwriting it. To go back anyway, use --switch EMAIL.")
                 from credential_state import fingerprint
                 expected_current = fingerprint({"access_token": backup["installed_token"]}, "claude")
+                record = store.read(BACKUP)
                 undo, restored, selector, plan = False, True, holder, None
         if not dry_run and not undo:
             # Record which account the CLI holds and its latest grant, so it can
@@ -476,8 +496,14 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
                 store.write(BACKUP, live.encrypt_vault(backup, key, salt), replace=True)
                 if handoff is not None:
                     auth_renewal.commit_claude_handoff(store, key, selected['id'], entry)
-            apply(credentials, metadata, oauth, account, before_creds, before_meta, guard)
-            if undo or restored:
+            try:
+                apply(credentials, metadata, oauth, account, before_creds, before_meta, guard)
+            except BaseException:
+                if restored and credentials.read()[0] == before_creds:
+                    store.write(BACKUP, record, replace=True)  # Rolled back: undo can be tried again.
+                raise
+            # Keep the new record if it holds the only copy of the login just replaced.
+            if undo or restored and (mirrored is not None or not current["claudeAiOauth"].get("refreshToken")):
                 store.delete(BACKUP)
         from claude_usage import duration
         reclaimed = False

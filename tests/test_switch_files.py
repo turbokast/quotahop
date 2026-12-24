@@ -11,6 +11,7 @@ import claude_usage as app
 import live_usage as live
 import saved_refresh
 import test_switch
+import vault_password
 from test_switch import EMAIL, KEY, SALT, TOKEN, profile
 
 
@@ -218,7 +219,9 @@ class UndoTests(Base):
         self.assertIn('Restored', result['message'])
         self.assertEqual(json.loads(self.creds.read_text())['claudeAiOauth'], oauth)
         self.assertEqual(renewal.records(self.store, KEY)['max-1']['state'], 'cli_owned')
-        self.assertFalse((self.store.path / switch.BACKUP).exists())
+        # The login it replaced is saved nowhere else, so its record stays.
+        record = vault_password.backup_value(self.store.read(switch.BACKUP), KEY)
+        self.assertEqual(record['claudeAiOauth'], self.original_oauth)
 
     def test_undo_after_a_renewal_uses_the_new_copy_not_the_dead_one(self):
         live_copy = self.enrolled_claude()
@@ -250,6 +253,42 @@ class UndoTests(Base):
         self.assertEqual(self.files(), before)
         self.assertTrue((self.store.path / switch.BACKUP).exists())
         self.assertEqual(renewal.records(self.store, KEY)['max-1']['state'], 'ready')
+
+    def state(self, **fields):
+        saved = renewal.records(self.store, KEY)
+        saved['max-1'].update(fields)
+        self.store.write(renewal.REGISTRY, renewal.seal(saved, KEY), replace=True)
+
+    def refused_undo(self):
+        before, record = self.files(), self.store.read(switch.BACKUP)
+        with self.assertRaises(live.LiveError) as caught:
+            self.undo()
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.store.read(switch.BACKUP), record)
+        self.assertNotIn('FAKE-', str(caught.exception))
+        return str(caught.exception)
+
+    def test_undo_never_installs_a_login_that_stopped_renewing(self):
+        self.held(account_id='max-1')
+        self.state(state='in_flight')
+        self.assertIn('in a minute', self.refused_undo())
+        self.state(state='suspended', reason='refresh_refused')
+        self.assertIn('--reauth', self.refused_undo())
+
+    def test_undo_waits_for_a_login_whose_access_has_run_out(self):
+        self.held()
+        with patch.object(switch.time, 'time', return_value=switch.time.time() + 30 * 86400):
+            self.assertIn('--background start', self.refused_undo())
+
+    def test_undo_after_forgetting_or_removing_the_row(self):
+        oauth = self.held(account_id='max-1')
+        renewal.forget_locked(self.store, KEY, 'max-1')
+        # Never renewed since the switch: the copy in the record is still the live one.
+        self.assertTrue(self.undo(dry_run=True)['account_name'])
+        self.backup(claudeAiOauth={**oauth, 'accessToken': 'FAKE-DEAD-ACCESS'}, account_id='max-1')
+        self.assertIn('no longer holds', self.refused_undo())
+        self.backup(claudeAiOauth=oauth, account_id='row-that-is-gone')
+        self.assertIn('no longer holds', self.refused_undo())
 
     def test_undo_dry_run_keeps_the_record(self):
         self.switch()

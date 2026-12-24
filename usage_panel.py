@@ -331,8 +331,8 @@ def summary_lines(data, width, now, selected_provider=None):
         notes.append((f"! Renewal paused ({renewal['blocked']}): CLI or network", "warn"))
     if renewal["retrying"]:
         notes.append((f"~ Renewal retrying ({renewal['retrying']}): automatic", "warn"))
-    if renewal["suspended"] or renewal["in_flight"]:
-        notes.append((f"! Renewal stopped ({renewal['suspended'] + renewal['in_flight']}): quotahop --reauth EMAIL", "warn"))
+    if renewal["suspended"]:
+        notes.append((f"! Renewal stopped ({renewal['suspended']}): quotahop --reauth EMAIL", "warn"))
     if data.get("cli_sync_problem"):
         notes.append(("! CLI sync: " + data["cli_sync_problem"], "warn"))
     # Wrapped, not clipped: most of these end in the command that puts it right.

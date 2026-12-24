@@ -542,7 +542,7 @@ def annotate(store, data):
     for row in data['accounts']:
         if row['id'] in states:
             row['renewal_state'] = states[row['id']]
-    if any(row.get('renewal_state') in ('ready', 'blocked', 'retrying', 'cli_owned', 'legacy_hold') for row in data['accounts']):
+    if any(row.get('renewal_state') in ('ready', 'in_flight', 'blocked', 'retrying', 'cli_owned', 'legacy_hold') for row in data['accounts']):
         try:
             data['renewal_running'] = running(store)
         except live.LiveError:
