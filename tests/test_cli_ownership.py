@@ -632,6 +632,48 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(self.cli(), a)
         self.assertEqual({k: v["state"] for k, v in self.records().items()}, {"max-a": "cli_owned", "max-b": "ready"})
 
+    def test_failed_undo_keeps_its_record_when_other_fields_changed_meanwhile(self):
+        for when in (self.creds, self.meta):  # before our first write; between the two
+            with self.subTest(before=when.name):
+                a, b = oauth("a", 1), oauth("b", 1)
+                self.install("cli_owned", a, b_oauth=b)
+                self.write_cli(a)
+                switch.switch(self.store, self.accounts, "max-b")
+                record = self.store.read(switch.BACKUP)
+                real, failed = switch.JsonFile.write, []
+
+                def write(file, *args):
+                    if file.path == when and not failed:
+                        failed.append(1)
+                        self.creds.write_text(json.dumps({"designOauth": {"accessToken": "FAKE-DESIGN-2"}, "claudeAiOauth": self.cli()}))
+                        if when == self.meta:
+                            raise OSError("fake disk full")
+                    return real(file, *args)
+                with patch.object(switch.JsonFile, "write", write), self.assertRaises(live.LiveError):
+                    switch.switch(self.store, self.accounts, undo=True)
+                self.assertEqual((self.cli(), self.store.read(switch.BACKUP)), (b, record))
+                self.assertTrue(switch.switch(self.store, self.accounts, undo=True)["changed"])
+                self.assertEqual(self.cli(), a)
+                self.assertEqual(json.loads(self.creds.read_text())["designOauth"], {"accessToken": "FAKE-DESIGN-2"})
+                self.assertEqual({k: v["state"] for k, v in self.records().items()}, {"max-a": "cli_owned", "max-b": "ready"})
+
+    def test_failed_undo_keeps_the_new_record_while_the_other_login_is_still_installed(self):
+        a, b = oauth("a", 1), oauth("b", 1)
+        self.install("cli_owned", a, b_oauth=b)
+        self.write_cli(a)
+        switch.switch(self.store, self.accounts, "max-b")
+        record, real, calls = self.store.read(switch.BACKUP), switch.JsonFile.write, []
+
+        def write(file, *args):
+            calls.append(file.path)
+            if len(calls) > 1:  # The second write and the rollback both fail.
+                raise OSError("fake disk full")
+            return real(file, *args)
+        with patch.object(switch.JsonFile, "write", write), self.assertRaisesRegex(live.LiveError, "rollback could not finish"):
+            switch.switch(self.store, self.accounts, undo=True)
+        self.assertEqual(self.cli(), a)
+        self.assertNotEqual(self.store.read(switch.BACKUP), record)
+
 
 if __name__ == "__main__":
     unittest.main()

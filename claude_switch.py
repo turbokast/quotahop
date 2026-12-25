@@ -499,8 +499,11 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
                     auth_renewal.commit_claude_handoff(store, key, selected['id'], entry)
                 apply(credentials, metadata, oauth, account, before_creds, before_meta, guard)
             except BaseException:
-                if restored and credentials.read()[0] == before_creds:
-                    store.write(BACKUP, record, replace=True)  # Rolled back: undo can be tried again.
+                if restored:
+                    # Rolled back (other fields may have changed since): undo can be tried again.
+                    installed = live.json_object(credentials.read()[0]).get("claudeAiOauth")
+                    if installed == current["claudeAiOauth"]:
+                        store.write(BACKUP, record, replace=True)
                 raise
             # Keep the new record if it holds the only copy of the login just replaced.
             if undo or restored and (mirrored is not None or not current["claudeAiOauth"].get("refreshToken")):
