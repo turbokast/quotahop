@@ -645,13 +645,14 @@ class OwnershipTests(unittest.TestCase):
                 def write(file, *args):
                     if file.path == when and not failed:
                         failed.append(1)
-                        self.creds.write_text(json.dumps({"designOauth": {"accessToken": "FAKE-DESIGN-2"}, "claudeAiOauth": self.cli()}))
+                        value = self.cli() if when == self.meta else {**self.cli(), "rateLimitTier": "new-tier"}
+                        self.creds.write_text(json.dumps({"designOauth": {"accessToken": "FAKE-DESIGN-2"}, "claudeAiOauth": value}))
                         if when == self.meta:
                             raise OSError("fake disk full")
                     return real(file, *args)
                 with patch.object(switch.JsonFile, "write", write), self.assertRaises(live.LiveError):
                     switch.switch(self.store, self.accounts, undo=True)
-                self.assertEqual((self.cli(), self.store.read(switch.BACKUP)), (b, record))
+                self.assertEqual((self.cli()["accessToken"], self.store.read(switch.BACKUP)), (b["accessToken"], record))
                 self.assertTrue(switch.switch(self.store, self.accounts, undo=True)["changed"])
                 self.assertEqual(self.cli(), a)
                 self.assertEqual(json.loads(self.creds.read_text())["designOauth"], {"accessToken": "FAKE-DESIGN-2"})
@@ -673,6 +674,45 @@ class OwnershipTests(unittest.TestCase):
             switch.switch(self.store, self.accounts, undo=True)
         self.assertEqual(self.cli(), a)
         self.assertNotEqual(self.store.read(switch.BACKUP), record)
+
+    def test_failed_switch_keeps_the_earlier_undo_record(self):
+        # That record can hold the only copy of a login QuotaHop does not manage.
+        a, b, c = oauth("a", 1), oauth("b", 1), oauth("c", 1)
+        self.install("ready", a, b_oauth=b)
+        self.meta.write_text(json.dumps({"oauthAccount": {"emailAddress": "c@example.test"}}))
+        self.write_cli(c)
+        switch.switch(self.store, self.accounts, "max-b")
+        record, real = self.store.read(switch.BACKUP), switch.JsonFile.write
+        self.assertNotIn("account_id", switch.read_backup(self.store, KEY, (self.creds, self.meta)))
+
+        def write(file, *args):
+            if file.path == self.meta:
+                raise OSError("fake disk full")
+            return real(file, *args)
+        with patch.object(switch.JsonFile, "write", write), self.assertRaises(live.LiveError):
+            switch.switch(self.store, self.accounts, "max-a")
+        self.assertEqual((self.cli(), self.store.read(switch.BACKUP)), (b, record))
+        self.assertTrue(switch.switch(self.store, self.accounts, undo=True)["changed"])
+        self.assertEqual(self.cli(), c)
+
+    def test_failed_switch_reports_its_own_error_when_the_record_cannot_be_put_back(self):
+        a, b = oauth("a", 1), oauth("b", 1)
+        self.install("cli_owned", a, b_oauth=b)
+        self.write_cli(a)
+        switch.switch(self.store, self.accounts, "max-b")
+        real, records = self.store.write, []
+
+        def store_write(name, *args, **kwargs):
+            if name == switch.BACKUP:
+                records.append(1)
+                if len(records) > 1:
+                    raise OSError("fake disk full")
+            return real(name, *args, **kwargs)
+        with patch.object(self.store, "write", store_write), \
+                patch.object(switch, "apply", side_effect=live.LiveError("switch_refused", "the first error")), \
+                self.assertRaisesRegex(live.LiveError, "the first error"):
+            switch.switch(self.store, self.accounts, undo=True)
+        self.assertEqual(len(records), 2)
 
 
 if __name__ == "__main__":

@@ -406,7 +406,6 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
                     fail("Claude authentication changed since the switch; undo refused to avoid overwriting it. To go back anyway, use --switch EMAIL.")
                 from credential_state import fingerprint
                 expected_current = fingerprint({"access_token": backup["installed_token"]}, "claude")
-                record = store.read(BACKUP)
                 undo, restored, selector, plan = False, True, holder, None
         if not dry_run and not undo:
             # Record which account the CLI holds and its latest grant, so it can
@@ -488,22 +487,31 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
                         "account_name": label, "changed": False, **selection}
             if authorize is not None and not authorize():
                 fail("Panel was locked before the switch. No authentication changed.")
+            try:
+                record = store.read(BACKUP)
+            except Exception:
+                record = None  # None yet, or unreadable: nothing to put back.
             if not undo:
                 backup = {"paths": [str(credentials.path), str(metadata.path)], "installed_token": oauth["accessToken"],
                           "claudeAiOauth": current["claudeAiOauth"], "oauthAccount": config["oauthAccount"]}
                 if mirrored is not None:
                     backup["account_id"] = mirrored
-                store.write(BACKUP, live.encrypt_vault(backup, key, salt), replace=True)
             try:
+                if not undo:
+                    store.write(BACKUP, live.encrypt_vault(backup, key, salt), replace=True)
                 if handoff is not None:
                     auth_renewal.commit_claude_handoff(store, key, selected['id'], entry)
                 apply(credentials, metadata, oauth, account, before_creds, before_meta, guard)
             except BaseException:
-                if restored:
-                    # Rolled back (other fields may have changed since): undo can be tried again.
+                # Rolled back: the earlier undo record is the right one again, even
+                # if other fields changed. Never hide the original error.
+                try:
                     installed = live.json_object(credentials.read()[0]).get("claudeAiOauth")
-                    if installed == current["claudeAiOauth"]:
+                    if (not undo and record is not None and isinstance(installed, dict)
+                            and installed.get("accessToken") == current["claudeAiOauth"].get("accessToken")):
                         store.write(BACKUP, record, replace=True)
+                except Exception:
+                    pass
                 raise
             # Keep the new record if it holds the only copy of the login just replaced.
             if undo or restored and (mirrored is not None or not current["claudeAiOauth"].get("refreshToken")):
