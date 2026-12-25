@@ -489,8 +489,12 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
                 fail("Panel was locked before the switch. No authentication changed.")
             try:
                 record = store.read(BACKUP)
+            except FileNotFoundError:
+                record = None
+            except OSError:
+                raise  # It may be a good record: stop before replacing it.
             except Exception:
-                record = None  # None yet, or unreadable: nothing to put back.
+                record = None  # Damaged: nothing to put back.
             if not undo:
                 backup = {"paths": [str(credentials.path), str(metadata.path)], "installed_token": oauth["accessToken"],
                           "claudeAiOauth": current["claudeAiOauth"], "oauthAccount": config["oauthAccount"]}

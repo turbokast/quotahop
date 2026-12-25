@@ -714,6 +714,22 @@ class OwnershipTests(unittest.TestCase):
             switch.switch(self.store, self.accounts, undo=True)
         self.assertEqual(len(records), 2)
 
+    def test_switch_stops_unchanged_when_the_earlier_undo_record_cannot_be_read(self):
+        a, b = oauth("a", 1), oauth("b", 1)
+        self.install("cli_owned", a, b_oauth=b)
+        self.write_cli(a)
+        switch.switch(self.store, self.accounts, "max-b")
+        record, real = self.store.read(switch.BACKUP), self.store.read
+
+        def read(name):
+            if name == switch.BACKUP:
+                raise OSError("fake read error")
+            return real(name)
+        with patch.object(self.store, "read", read), self.assertRaises(live.LiveError):
+            switch.switch(self.store, self.accounts, "max-a")
+        self.assertEqual((self.cli(), self.store.read(switch.BACKUP)), (b, record))
+        self.assertTrue(switch.switch(self.store, self.accounts, "max-a")["changed"])
+
 
 if __name__ == "__main__":
     unittest.main()
