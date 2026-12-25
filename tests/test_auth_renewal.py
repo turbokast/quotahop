@@ -766,6 +766,21 @@ class NativeBoundaryTests(unittest.TestCase):
 
 
 
+class WorkerEnvironmentTests(unittest.TestCase):
+    def test_worker_finds_clis_when_started_from_a_bare_environment(self):
+        local = str(Path.home() / '.local/bin')
+        with patch.dict(os.environ, {'PATH': '/usr/bin:/bin'}):
+            self.assertEqual(renewal.worker_environment()['PATH'], '/usr/bin:/bin:' + local)
+        with patch.dict(os.environ):
+            os.environ.pop('PATH', None)
+            self.assertIn(local, renewal.worker_environment()['PATH'].split(':'))
+
+    def test_existing_path_keeps_its_order(self):
+        path = str(Path.home() / '.local/bin') + ':/usr/bin'
+        with patch.dict(os.environ, {'PATH': path}):
+            self.assertEqual(renewal.worker_environment()['PATH'], path)
+
+
 class NetworkCheckTests(unittest.TestCase):
     def test_connects_to_each_renewal_host_and_sends_nothing(self):
         conn = MagicMock()

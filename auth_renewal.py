@@ -697,6 +697,14 @@ def cycle(store, key, now=None):
         return result
 
 
+def worker_environment():
+    """The CLIs install into ~/.local/bin, which a systemd unit or desktop start may not have on PATH. Without it the worker
+    runs but finds no CLI, and every saved login quietly expires. Appended last: an existing PATH keeps its order."""
+    paths = [p for p in os.environ.get('PATH', os.defpath).split(os.pathsep) if p]
+    local = str(Path.home() / '.local/bin')
+    return {**os.environ, 'PATH': os.pathsep.join(paths if local in paths else [*paths, local])}
+
+
 def start(store, data_dir, *, key=None):
     with worker_lock(store):
         with vault_lock(store):
@@ -718,7 +726,7 @@ def start(store, data_dir, *, key=None):
                                  str(Path(data_dir).absolute()), str(read_fd), str(ready_write)],
                                 pass_fds=(read_fd, ready_write), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True, umask=0o077)
+                                env=worker_environment(), start_new_session=True, umask=0o077)
         os.close(read_fd)
         read_fd = -1
         os.close(ready_write)
