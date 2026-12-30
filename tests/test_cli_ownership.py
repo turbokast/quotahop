@@ -608,6 +608,19 @@ class OwnershipTests(unittest.TestCase):
         self.assertFalse((self.store.path / switch.BACKUP).exists())
         self.assertEqual({k: v["state"] for k, v in self.records().items()}, {"max-a": "cli_owned", "max-b": "ready"})
 
+    def test_undo_brings_back_a_login_whose_row_was_removed_after_the_switch(self):
+        a, b = oauth("a", 1), oauth("b", 1)
+        self.install("cli_owned", a, b_oauth=b)
+        self.write_cli(a)
+        switch.switch(self.store, self.accounts, "max-b")
+        live.remove_account(self.store, IDS["a"][1])
+        accounts = [account for account in self.accounts if account["id"] == "max-b"]
+        self.assertIn("Restored", switch.switch(self.store, accounts, undo=True)["message"])
+        self.assertEqual(self.cli(), a)
+        # The login it replaced stays saved, with its refresh token.
+        renewal.cycle(self.store, KEY)
+        self.assertEqual(self.records()["max-b"]["auth"]["claudeAiOauth"], b)
+
     def test_undo_that_failed_half_way_can_be_tried_again(self):
         a, b = oauth("a", 1), oauth("b", 1)
         self.install("cli_owned", a, b_oauth=b)
