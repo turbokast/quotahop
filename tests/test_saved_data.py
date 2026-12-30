@@ -5,7 +5,9 @@ and the fake password below. Never regenerate it with current code: a change to
 the cipher, key derivation or record format that locks people out of their
 saved logins must fail here.
 """
+from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -20,6 +22,22 @@ import vault_password
 PASSWORD = b'an-old-fake-passphrase'
 FILES = json.loads((Path(__file__).parent / 'data/first-release.json').read_text())
 EMAIL = 'person@example.test'
+
+
+@contextmanager
+def disk_order():
+    """What is flushed to the disk and what is put in place, in order."""
+    order, flush, replace = [], os.fsync, os.replace
+
+    def fsync(fd):
+        order.append(('flush', os.readlink(f'/proc/self/fd/{fd}'), os.fstat(fd).st_size))
+        flush(fd)
+
+    def put(source, target, *, src_dir_fd, dst_dir_fd):
+        order.append(('replace', os.path.join(os.readlink(f'/proc/self/fd/{dst_dir_fd}'), target)))
+        replace(source, target, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+    with patch.object(os, 'fsync', fsync), patch.object(os, 'replace', put):
+        yield order
 
 
 class FirstReleaseTests(unittest.TestCase):
@@ -129,6 +147,28 @@ class StoreTests(unittest.TestCase):
                     with self.subTest(name), self.assertRaises(app.UsageError):
                         operation(name)
         self.assertEqual(outside.read_text(), '{}')
+
+    def test_a_saved_file_is_whole_on_the_disk_before_it_replaces_the_old_one(self):
+        # Otherwise a power cut can leave an empty file where the only login was.
+        with app.Store(self.path) as store:
+            with disk_order() as order:
+                store.write('accounts.json', {'accounts': ['x' * 5000]}, replace=True)
+            (_, temp, size), placed, folder = order
+            self.assertIn('/.tmp-', temp)
+            self.assertEqual(size, (self.path / 'accounts.json').stat().st_size)
+            self.assertEqual((placed, folder[:2]), (('replace', str(self.path / 'accounts.json')), ('flush', str(self.path))))
+            with disk_order() as order:
+                store.delete('accounts.json')
+            self.assertEqual([step[:2] for step in order], [('flush', str(self.path))])
+
+    def test_a_write_that_fails_keeps_the_old_file_and_leaves_no_copy(self):
+        with app.Store(self.path) as store:
+            with patch.object(app.os, 'fsync', side_effect=OSError('fake disk full')), self.assertRaises(OSError):
+                store.write('accounts.json', {'accounts': ['new']}, replace=True)
+            with self.assertRaises(FileExistsError):
+                store.write('accounts.json', {'accounts': ['new']})
+            self.assertEqual(store.read('accounts.json'), {'accounts': []})
+        self.assertEqual([p.name for p in self.path.iterdir()], ['accounts.json'])
 
     def test_file_others_can_read_is_refused(self):
         with app.Store(self.path) as store:

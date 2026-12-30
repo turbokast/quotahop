@@ -10,6 +10,7 @@ import claude_switch as switch
 import claude_usage as app
 import live_usage as live
 import saved_refresh
+import test_saved_data
 import test_switch
 import vault_password
 from test_switch import EMAIL, KEY, SALT, TOKEN, profile
@@ -131,6 +132,70 @@ class FileProtectionTests(Base):
                 return real(*args)
         with patch.object(switch, 'apply', slow):
             self.assertIn('held too long', self.refused())
+        self.assertEqual(self.files(), before)
+
+    def test_a_lock_lost_at_the_last_moment_still_stops_the_write(self):
+        before, real, lock = self.files(), os.fsync, self.directory / '.storage-write.lock'
+
+        def fsync(fd):
+            real(fd)
+            if '.cc-usage-' in os.readlink(f'/proc/self/fd/{fd}') and not (self.directory / 'taken').exists():
+                lock.rename(self.directory / 'taken')  # Our new file is ready, not yet in place.
+                lock.mkdir()
+        with patch.object(switch.os, 'fsync', fsync):
+            self.assertIn('lock changed', self.refused())
+        self.assertEqual(self.files(), before)
+
+    def test_new_login_files_are_on_the_disk_before_they_replace_the_old_ones(self):
+        with test_saved_data.disk_order() as order:
+            self.switch()
+        for path in (self.creds, self.meta):
+            place = order.index(('replace', str(path)))
+            temp, size = order[place - 1][1:]
+            self.assertIn('.cc-usage-', temp)
+            self.assertEqual((order[place - 1][0], size), ('flush', path.stat().st_size))
+            self.assertEqual(order[place + 1][:2], ('flush', str(path.parent)))
+
+    def test_a_folder_owned_by_somebody_else_is_refused(self):
+        before, real = self.files(), os.fstat
+
+        def fstat(fd):
+            info = real(fd)
+            if os.path.realpath(f'/proc/self/fd/{fd}') != str(self.directory.resolve()):
+                return info
+            return os.stat_result([*info[:4], info.st_uid + 1, *info[5:]])
+        with patch.object(switch.os, 'fstat', fstat):
+            self.assertIn('not owned by you', self.refused())
+        self.assertEqual(self.files(), before)
+
+    def test_message_says_who_keeps_each_login_signed_in(self):
+        self.assertIn('cannot renew itself: it lasts 59m', self.switch()['message'])
+        self.creds.write_bytes(self.original_creds)
+        self.enrolled_claude()
+        calls = []
+
+        def busy(store, key, *, force=False):
+            calls.append(1)
+            if len(calls) == 2:  # After the switch.
+                raise live.LiveError('vault_busy', 'x')
+        with patch('cli_ownership.sync', side_effect=busy):
+            self.assertIn('will take back the previous login', self.switch()['message'])
+        self.assertEqual(self.token(), TOKEN)
+
+    def test_a_best_choice_that_ran_out_during_the_checks_is_not_installed(self):
+        now, clock = switch.time.time(), [0]
+        self.accounts = self.accounts[:1]
+        before = self.files()
+
+        def report(accounts, *_):
+            clock[0] = 3590  # Seconds the checks took; its access lasts an hour.
+            import datetime as dt
+            week = {'utilization': 5, 'resets_at': dt.datetime.fromtimestamp(now + 90000, dt.timezone.utc).isoformat()}
+            return {'accounts': [{**accounts[0], 'provider': 'claude', 'status': 'live', 'live': True,
+                                  'usage': {'five_hour': None, 'seven_day': week}}]}
+        with patch.object(app, 'concurrent_report', side_effect=report), \
+             patch.object(switch.time, 'time', side_effect=lambda: now + clock[0]):
+            self.assertIn('Cannot verify a switchable', self.refused(selector=None, automatic=True))
         self.assertEqual(self.files(), before)
 
     def test_switch_refuses_while_another_command_holds_the_vault_and_releases_it_after(self):
@@ -287,6 +352,12 @@ class UndoTests(Base):
         self.assertTrue(self.undo(dry_run=True)['account_name'])
         self.backup(claudeAiOauth={**oauth, 'accessToken': 'FAKE-DEAD-ACCESS'}, account_id='max-1')
         self.assertIn('no longer holds', self.refused_undo())
+
+    def test_undo_never_copies_a_login_the_renewal_records_still_hold(self):
+        # The row is gone from the list, but its grant is not yet: two owners would sign it out.
+        self.held(account_id='max-1')
+        self.accounts = self.accounts[1:]
+        self.assertIn('maintained by QuotaHop again', self.refused_undo())
 
     def test_undo_after_removing_the_row_works_until_its_login_was_due_for_renewal(self):
         oauth = self.held(account_id='row-that-is-gone')

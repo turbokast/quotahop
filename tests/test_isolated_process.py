@@ -3,9 +3,11 @@
 A small Python script stands in for the sandboxed native command, so pipes,
 permissions, time limits and clean-up are the real ones. No network or login.
 """
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -22,6 +24,7 @@ import json, os, sys
 root, plan = sys.argv[1], json.loads(sys.argv[2])
 source = root + '/claude/.credentials.json'
 seen = {'args': sys.argv[3:], 'env': sorted(os.environ), 'stdin': None, 'mode': os.stat(root).st_mode & 0o777,
+        'started': os.path.exists(root + '/claude/.claude.json'),
         'before': json.load(open(source)) if os.path.exists(source) else None}
 if '-p' in sys.argv:
     seen['stdin'] = sys.stdin.read()
@@ -29,7 +32,7 @@ json.dump(seen, open(plan['log'], 'w'))
 if plan['save'] is not None:
     json.dump(plan['save'], open(source, 'w'))
 if '-p' in sys.argv:
-    print(json.dumps(plan['reply']))
+    print(json.dumps(plan['reply']) + ' ' * plan['pad'])
 sys.exit(plan['exit'])
 '''
 
@@ -50,8 +53,8 @@ class ClaudeProcessTests(unittest.TestCase):
         (self.root / 'child.py').write_text(CHILD)
         self.contexts = []
 
-    def perform(self, auth=None, *, save=None, code=0, answer=None, reply=ANSWER):
-        plan = {'log': str(self.root / 'log'), 'save': save, 'exit': code, 'reply': reply}
+    def perform(self, auth=None, *, save=None, code=0, answer=None, reply=ANSWER, pad=0):
+        plan = {'log': str(self.root / 'log'), 'save': save, 'exit': code, 'reply': reply, 'pad': pad}
 
         def command(provider, context, args):
             self.contexts.append(context)
@@ -75,6 +78,7 @@ class ClaudeProcessTests(unittest.TestCase):
         self.assertNotIn('REFRESH', json.dumps(entry))
         self.assertEqual(self.seen['args'], ['auth', 'login', '--claudeai'])
         self.assertIsNone(self.seen['before'])
+        self.assertTrue(self.seen['started'])  # Else Claude asks its first-run questions instead.
 
     def test_sign_in_that_fails_or_is_for_another_plan_is_refused(self):
         grant = claude_pair('signed-in')[0]
@@ -82,6 +86,33 @@ class ClaudeProcessTests(unittest.TestCase):
                               'team login for a max row': {'save': grant, 'answer': profile('claude_team')}}.items():
             with self.subTest(name), self.assertRaises((live.LiveError, OSError)):
                 self.perform(**options)
+
+    def test_sign_in_needs_a_terminal_and_ends_after_ten_minutes(self):
+        account, limits = {'id': 'max-1', 'name': EMAIL, 'plan': 'max_20x'}, []
+
+        class Waiting:
+            def wait(self, timeout):
+                limits.append(timeout)
+                raise subprocess.TimeoutExpired('FAKE-SECRET', timeout)
+
+        @contextmanager
+        def waiting(command, tty):
+            yield Waiting()
+        with patch.object(isolated, 'command', return_value=[]), patch.object(isolated, 'process', side_effect=waiting) as process:
+            with patch('owned_claude.open', create=True, side_effect=OSError()), self.assertRaises(live.LiveError) as caught:
+                claude.perform(account=account)
+            self.assertEqual(caught.exception.code, 'tty_required')
+            process.assert_not_called()
+            with patch('owned_claude.open', create=True, side_effect=lambda *a, **k: open(os.devnull, 'r+b', buffering=0)), \
+                 self.assertRaises(live.LiveError) as caught:
+                claude.perform(account=account)
+        self.assertEqual((caught.exception.code, limits), ('auth_timeout', [600]))
+        self.assertNotIn('FAKE-', str(caught.exception))
+
+    def test_an_oversized_answer_is_a_failure(self):
+        with self.assertRaises(live.LiveError) as caught:
+            self.perform(claude_pair()[0], pad=live.MAX_BYTES)
+        self.assertEqual(caught.exception.code, 'auth_rejected')
 
     def test_renewal_hands_over_only_the_grant_and_the_start_message(self):
         old, fresh = claude_pair()[0], claude_pair('renewed')[0]
@@ -129,6 +160,29 @@ class ClaudeProcessTests(unittest.TestCase):
             with self.subTest(reply=reply), self.assertRaises(live.LiveError) as caught:
                 self.perform(claude_pair()[0], reply=reply)
             self.assertEqual(caught.exception.code, 'auth_protocol')
+
+
+class GrantTests(unittest.TestCase):
+    def test_only_a_complete_claude_login_is_accepted(self):
+        good = claude_pair()[0]
+        oauth = good['claudeAiOauth']
+        self.assertIs(claude.validate_auth(good), good)
+        for changes in ({'expiresAt': None}, {'expiresAt': True}, {'expiresAt': 0}, {'expiresAt': -1}, {'expiresAt': float('inf')},
+                        {'expiresAt': '9999999999999'}, {'refreshTokenExpiresAt': 0}, {'refreshTokenExpiresAt': 'soon'},
+                        {'scopes': None}, {'scopes': 'all'}, {'scopes': ['Bad Scope']}, {'accessToken': 'short'}, {'refreshToken': None},
+                        {'clientId': '9D1C250A-E61B-44D9-88ED-5944D1962F5E'}, {'surprise': 1}):
+            with self.subTest(changes), self.assertRaises(live.LiveError) as caught:
+                claude.validate_auth({'claudeAiOauth': {**oauth, **changes}})
+            self.assertNotIn('FAKE-', str(caught.exception))
+        for auth in (None, [], {}, {'claudeAiOauth': None}, {**good, 'mcpOAuth': {}}):
+            with self.subTest(auth=str(auth)[:40]), self.assertRaises(live.LiveError):
+                claude.validate_auth(auth)
+
+    def test_a_login_matches_only_its_own_access(self):
+        auth, entry = claude_pair()
+        self.assertTrue(claude.matches(auth, entry))
+        self.assertFalse(claude.matches(auth, claude_pair('other')[1]))
+        self.assertFalse(claude.matches(auth, {**entry, 'provider': 'codex'}))
 
 
 class CleanupTests(unittest.TestCase):
