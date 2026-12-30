@@ -451,6 +451,31 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(self.sync(), "b")
         self.assertEqual(self.states(), {"a": ("ready", "FAKE-A-REFRESH-1")})
 
+    # What an undo does with the login it replaces.
+
+    def test_a_replaced_login_goes_back_to_the_one_row_that_holds_it(self):
+        stale = ownership.entry_for({"claudeAiOauth": oauth("a", 0)})
+        for state in ("cli_owned", "legacy_hold"):
+            self.accounts, self.saved, self.vault = [], {}, {}
+            self.row("a", state, vault=stale, blocked="network_unavailable")
+            self.row("b", "cli_owned")
+            self.save(oauth("z", 1))
+            self.assertTrue(ownership.return_replaced(self.store, KEY, oauth("a", 1)))
+            self.assertEqual({i: item["state"] for i, item in self.records().items()}, {"a": "ready", "b": "cli_owned"})
+            self.assertEqual(self.vault_token("a"), "FAKE-A-ACCESS-1")
+            self.assertNotIn("blocked", self.records()["a"])
+
+    def test_a_replaced_login_that_is_not_one_waiting_row_changes_nothing(self):
+        self.row("a", "ready")
+        self.row("b", "cli_owned", oauth("b", 1))
+        self.row("c", "cli_owned", oauth("b", 1))  # The same login, saved twice.
+        self.save(oauth("z", 1))
+        before = self.files()
+        for login, saved_here in ((oauth("a", 1), True), (oauth("b", 1), True), (oauth("z", 1), False),
+                                  ({**oauth("a", 1), "refreshToken": None}, False)):
+            self.assertEqual(ownership.return_replaced(self.store, KEY, login), saved_here)
+            self.assertEqual(self.files(), before)
+
     def test_the_worker_looks_again_only_when_the_file_changed_or_after_five_minutes(self):
         self.row("a", "cli_owned")
         self.save(oauth("a", 1))

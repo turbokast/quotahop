@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import isolated_auth
 import live_usage as live
 import owned_codex as native
 from test_auth_renewal import EMAIL, fake_pair
@@ -31,7 +32,7 @@ for line in sys.stdin:
         print(json.dumps({'id': packet['id'], 'result': {}}), flush=True)
     elif packet['method'] == 'account/login/start':
         print(json.dumps({'id': packet['id'], 'result': {'type': 'chatgptDeviceCode', 'loginId': 'mine', 'userCode': 'FAKE-1234',
-                                                         'verificationUrl': 'https://auth.openai.com/codex/device'}}), flush=True)
+                                                         'verificationUrl': 'https://auth.openai.com/codex/device', **plan.get('device', {})}}), flush=True)
         for params in plan['signed_in']:
             print(json.dumps({'method': 'account/login/completed', 'params': params}), flush=True)
     elif packet['method'] == 'account/read':
@@ -66,13 +67,13 @@ class RenewalProcessTests(unittest.TestCase):
         with patch.object(native, 'command', side_effect=command):
             return native.perform(self.old)
 
-    def sign_in(self, *signed_in, save=None):
+    def sign_in(self, *signed_in, save=None, **options):
         """A fresh sign-in; a file stands in for the user's terminal."""
         self.old, real, screen = None, os.open, self.root / 'terminal'
         screen.touch()
         with patch.object(native.os, 'open', side_effect=lambda path, *a, **k: real(screen if path == '/dev/tty' else path, *a, **k)), \
              patch('owned_codex.open', create=True, side_effect=lambda path, *a: open(screen if path == '/dev/tty' else path, *a)):
-            return self.renew([SIGNED_IN], save=save, signed_in=signed_in)
+            return self.renew([SIGNED_IN], save=save, signed_in=signed_in, **options)
 
     def test_renewal_returns_the_grant_codex_saved_and_leaves_no_copy(self):
         fresh, expected = fake_pair('new')
@@ -95,6 +96,62 @@ class RenewalProcessTests(unittest.TestCase):
         with self.assertRaises(live.LiveError) as caught:
             self.sign_in({'loginId': 'another', 'success': True}, {'loginId': 'mine', 'success': False}, save=fresh)
         self.assertEqual(caught.exception.code, 'auth_rejected')
+
+    def test_the_user_is_only_ever_sent_to_openais_own_page(self):
+        fresh, good = fake_pair('signed-in')[0], {'loginId': 'mine', 'success': True}
+        for device in ({'verificationUrl': 'https://auth.openai.com.example.test/codex/device'}, {'verificationUrl': None},
+                       {'userCode': 'FAKE-1234\n\x1b[2J'}, {'userCode': 'abc'}, {'userCode': 5}, {'loginId': None}):
+            with self.subTest(device), self.assertRaises(live.LiveError) as caught:
+                self.sign_in(good, {**good, 'loginId': None}, save=fresh, device=device)
+            self.assertEqual(caught.exception.code, 'auth_protocol')
+            self.assertEqual((self.root / 'terminal').read_text(), '')
+
+    def test_an_endless_or_oversized_answer_ends_the_sign_in(self):
+        for script, code in (('while True: print(\'{"method": "news"}\')', 'auth_protocol'),
+                             (f'print("x" * {live.MAX_BYTES + 70000})', 'auth_protocol'),
+                             ('import time; print("half an answer", end="", flush=True); time.sleep(60)', 'auth_timeout')):
+            with self.subTest(script), isolated_auth.process([sys.executable, '-c', script]) as child:
+                rpc = native.Rpc(child)
+                self.addCleanup(rpc.selector.close)
+                with self.assertRaises(live.LiveError) as caught:
+                    rpc.call('account/read', {'refreshToken': True}, timeout=0.5)
+                self.assertEqual(caught.exception.code, code)
+
+    def test_a_saved_file_others_could_change_is_not_trusted(self):
+        path, link = self.root / 'auth.json', self.root / 'second-name'
+        path.write_text('{}')
+        path.chmod(0o600)
+        self.assertEqual(native.private_read(path), {})
+        path.chmod(0o640)
+        self.unsafe(path)
+        path.chmod(0o600)
+        os.link(path, link)
+        self.unsafe(path)
+        link.unlink()
+        with patch.object(native.os, 'getuid', return_value=os.getuid() + 1):
+            self.unsafe(path)
+        link.symlink_to(path)
+        with self.assertRaises(OSError):
+            native.private_read(link)
+        path.unlink()
+        os.mkfifo(path, 0o600)
+        self.unsafe(path)
+
+    def unsafe(self, path):
+        with self.assertRaises(live.LiveError) as caught:
+            native.private_read(path)
+        self.assertEqual(caught.exception.code, 'unsafe_auth')
+
+    def test_only_a_complete_codex_login_is_accepted(self):
+        good = fake_pair()[0]
+        self.assertIs(native.validate_auth(good), good)
+        tokens = good['tokens']
+        for auth in (None, [], {**good, 'auth_mode': 'apikey'}, {**good, 'OPENAI_API_KEY': 'FAKE-KEY'}, {**good, 'surprise': 1},
+                     {**good, 'tokens': None}, {**good, 'tokens': {**tokens, 'surprise': 1}}, {**good, 'tokens': {**tokens, 'account_id': 'a b'}},
+                     {**good, 'tokens': {**tokens, 'id_token': None}}, {**good, 'tokens': {k: v for k, v in tokens.items() if k != 'account_id'}}):
+            with self.subTest(str(auth)[:60]), self.assertRaises(live.LiveError) as caught:
+                native.validate_auth(auth)
+            self.assertNotIn('FAKE-', str(caught.exception))
 
     def test_a_grant_codex_already_renewed_survives_a_late_failure(self):
         # The old refresh token is spent once Codex saves the new grant, so
@@ -157,7 +214,6 @@ class RenewalProcessTests(unittest.TestCase):
 class MissingToolTests(unittest.TestCase):
     def test_missing_codex_or_sandbox_pauses_renewal_and_uses_up_no_retry(self):
         # Nothing was started or sent, so the login is still good (as for Claude).
-        import isolated_auth
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / 'codex'
             script.write_text('#!/bin/sh')
