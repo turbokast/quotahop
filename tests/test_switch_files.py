@@ -287,8 +287,45 @@ class UndoTests(Base):
         self.assertTrue(self.undo(dry_run=True)['account_name'])
         self.backup(claudeAiOauth={**oauth, 'accessToken': 'FAKE-DEAD-ACCESS'}, account_id='max-1')
         self.assertIn('no longer holds', self.refused_undo())
-        self.backup(claudeAiOauth=oauth, account_id='row-that-is-gone')
+
+    def test_undo_after_removing_the_row_works_until_its_login_was_due_for_renewal(self):
+        oauth = self.held(account_id='row-that-is-gone')
+        renewal.forget_locked(self.store, KEY, 'max-1')
+        now = switch.time.time()
+        # QuotaHop renews five minutes before the end, so after that the copy may be dead.
+        for left in (299, -60):
+            self.backup(claudeAiOauth={**oauth, 'expiresAt': int((now + left) * 1000)}, account_id='row-that-is-gone')
+            self.assertIn('no longer holds', self.refused_undo())
+        self.backup(claudeAiOauth={**oauth, 'expiresAt': None}, account_id='row-that-is-gone')
         self.assertIn('no longer holds', self.refused_undo())
+        self.backup(claudeAiOauth=oauth, account_id='row-that-is-gone')
+        self.assertTrue(self.undo()['changed'])
+        self.assertEqual(json.loads(self.creds.read_text())['claudeAiOauth'], oauth)
+
+    def test_undo_never_installs_an_ended_login_that_cannot_renew(self):
+        ended, later = 1000, int((switch.time.time() + 3600) * 1000)
+        login = {k: v for k, v in self.original_oauth.items() if k not in ('refreshToken', 'refreshTokenExpiresAt')}
+        for fields in ({'expiresAt': ended}, {'expiresAt': ended, 'refreshToken': 'FAKE-R', 'refreshTokenExpiresAt': ended}):
+            with self.subTest(refused=sorted(fields)):
+                self.backup(claudeAiOauth={**login, **fields})
+                self.assertIn('has ended', self.refused_undo())
+        # Still valid, renewable by Claude Code, or with no known end: undo as before.
+        for fields in ({'expiresAt': later}, {'expiresAt': ended, 'refreshToken': 'FAKE-R'}, {},
+                       {'expiresAt': ended, 'refreshToken': 'FAKE-R', 'refreshTokenExpiresAt': later}):
+            with self.subTest(allowed=sorted(fields)):
+                self.creds.write_bytes(self.original_creds)
+                self.meta.write_bytes(self.original_meta)
+                self.backup(claudeAiOauth={**{k: v for k, v in login.items() if k != 'expiresAt'}, **fields})
+                self.assertTrue(self.undo()['changed'])
+
+    def test_undo_accepts_a_login_whose_renewal_is_paused_or_retrying(self):
+        for fields in ({'blocked': 'network_unavailable'}, {'retry': {'count': 1, 'since': 1, 'code': 'error'}}):
+            with self.subTest(sorted(fields)):
+                self.creds.write_bytes(self.original_creds)
+                self.meta.write_bytes(self.original_meta)
+                self.held(account_id='max-1')
+                self.state(**fields)
+                self.assertTrue(self.undo()['changed'])
 
     def test_undo_dry_run_keeps_the_record(self):
         self.switch()

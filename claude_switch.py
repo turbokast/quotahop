@@ -318,10 +318,19 @@ def returned_to(accounts, entries, saved, backup):
             holder = found[0]
             break
     if holder is None:
-        # Forgotten or removed since. An unchanged access token proves that
-        # QuotaHop never renewed the login, so the record's copy is still good.
-        if noted is not None and entries.get(noted, {}).get("access_token") != backup["claudeAiOauth"].get("accessToken"):
+        # Forgotten or removed since. The record's copy is still good if QuotaHop
+        # never renewed the login: a forgotten row still has the same access token,
+        # and a removed one was never due (renewal starts five minutes before expiry).
+        login, now = backup["claudeAiOauth"], time.time()
+        expiry = login.get("expiresAt")
+        expiry = expiry / 1000 if type(expiry) in (int, float) else None
+        if noted is not None and (entries[noted].get("access_token") != login.get("accessToken") if noted in entries
+                                  else expiry is None or expiry <= now + 300):
             fail(f"QuotaHop no longer holds the previous login ({label}) and the undo copy may be outdated. No authentication changed. Sign in to it again in Claude Code.")
+        import auth_renewal
+        signin = auth_renewal.signin_expiry({"auth": {"claudeAiOauth": login}})
+        if expiry is not None and expiry <= now + 60 and (not refresh or signin is not None and signin <= now + 60):
+            fail(f"The previous login ({label}) has ended and cannot renew itself, so going back would sign Claude Code out. No authentication changed. Sign in to it again in Claude Code.")
         return None
     state = rows[holder]["state"]
     if state == "in_flight":
