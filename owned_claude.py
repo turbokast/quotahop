@@ -111,7 +111,10 @@ def perform(auth=None, *, account):
             raise live.LiveError('refresh_refused', 'Claude refused the saved refresh token; sign in again.')
         fresh = validate_auth(private_read(source))
         entry = live.read_access_token(source, 'claude', include_identity=False)
-        if not entry.get('expires_at') or entry['expires_at'] < time.time() + 600:
+        # A grant Claude just renewed is the only valid copy: hand it over even when its
+        # access ends soon or looks ended (a wrong clock). cycle() keeps it and retries.
+        renewed = auth is not None and rotated(source, auth)
+        if not renewed and entry['expires_at'] < time.time() + 600:
             raise live.LiveError('auth_expiry', 'Claude did not save a grant valid for at least ten minutes.')
         if auth is not None:
             # Renewal: the sandbox already rotated the grant. A profile request

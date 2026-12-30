@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -204,10 +205,22 @@ class RenewalProcessTests(unittest.TestCase):
             with self.subTest(damaged=sorted(damaged)), self.assertRaises(live.LiveError):
                 self.renew('exit', save=damaged)
 
-    def test_renewal_that_hardly_extends_the_login_is_refused(self):
-        import time
+    def test_a_renewed_login_whose_access_ends_soon_is_kept(self):
+        for left in (300, -3600):  # The second is what a clock that runs ahead makes of it.
+            fresh, expected = fake_pair('short', expiry=time.time() + left)
+            with self.subTest(left):
+                self.assertEqual(self.renew([SIGNED_IN], save=fresh), (fresh, expected))
+        # Nor may a token that does not say when it ends cost the login.
+        opaque = {**fresh, 'tokens': {**fresh['tokens'], 'access_token': 'FAKE-TOKEN-WITHOUT-AN-END'}}
+        auth, entry = self.renew([SIGNED_IN], save=opaque)
+        self.assertEqual((auth, entry['expires_at']), (opaque, None))
+        # Codex renewed nothing: a failure, to be retried and counted.
+        self.old = fake_pair('old', expiry=time.time() + 300)[0]
         with self.assertRaises(live.LiveError) as caught:
-            self.renew([SIGNED_IN], save=fake_pair('short', expiry=time.time() + 300)[0])
+            self.renew([SIGNED_IN])
+        self.assertEqual(caught.exception.code, 'auth_expiry')
+        with self.assertRaises(live.LiveError) as caught:
+            self.sign_in({'loginId': 'mine', 'success': True}, save=fresh)
         self.assertEqual(caught.exception.code, 'auth_expiry')
 
 

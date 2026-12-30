@@ -40,6 +40,7 @@ BLOCKED = {'unsupported_cli': 'The installed CLI is not one QuotaHop can renew w
            'dependency_missing': 'Renewal tool missing (CLI or bubblewrap); renewal paused, grant intact.',
            'network_unavailable': 'Network was unreachable at renewal time, so nothing was sent; retrying every two minutes, grant intact.'}
 NETWORK_RETRY = 120
+SHORT_ACCESS = 600  # a renewal must give access for at least this many seconds
 # A renewal that fails after it may have reached the provider is retried with
 # the same grant on this schedule (about 4.6 hours in all), then given up.
 # Replaying is safe: if the provider did rotate the grant and the reply was
@@ -664,8 +665,15 @@ def cycle(store, key, now=None):
                     except live.LiveError:
                         stop_renewal(item, 'account_mismatch')
                     else:
-                        item.update(auth=fresh, entry=entry, state='ready', next_at=entry['expires_at'] - 300, updated_at=time.time())
-                        healthy(item)
+                        item.update(auth=fresh, entry=entry, state='ready', updated_at=time.time())
+                        ends = entry.get('expires_at')
+                        if ends and ends >= time.time() + SHORT_ACCESS:
+                            item['next_at'] = ends - 300
+                            healthy(item)
+                        else:
+                            # Access that is already ending (or a wrong clock): the new grant
+                            # is the only valid copy, so keep it, but count this as a failure.
+                            retry_later(item, 'auth_expiry', time.time())
                 except isolated_auth.PreflightError as exc:
                     # Refused before any process or request: the refresh token
                     # was never sent, so retrying later cannot replay it.

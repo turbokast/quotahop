@@ -256,6 +256,9 @@ def perform(auth=None):
         identity = account_identity.extract(email=account.get('email'), secrets=tuple(fresh['tokens'].values()))
         if identity:
             entry['identity'] = identity
-        if not entry.get('expires_at') or entry['expires_at'] < time.time() + 600:
+        # A grant Codex just renewed is the only valid copy: hand it over even when its
+        # access ends soon or looks ended (a wrong clock). cycle() keeps it and retries.
+        renewed = auth is not None and rotated(source, auth)
+        if not renewed and (not entry.get('expires_at') or entry['expires_at'] < time.time() + 600):
             raise live.LiveError('auth_expiry', 'Renewal did not produce a token valid for at least ten minutes.')
         return fresh, entry

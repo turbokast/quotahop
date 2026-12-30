@@ -149,10 +149,24 @@ class ClaudeProcessTests(unittest.TestCase):
                             'no expiry': {'claudeAiOauth': {**oauth, 'expiresAt': None}},
                             'zero expiry': {'claudeAiOauth': {**oauth, 'expiresAt': 0}},
                             'text expiry': {'claudeAiOauth': {**oauth, 'expiresAt': 'soon'}},
-                            'bad scopes': {'claudeAiOauth': {**oauth, 'scopes': 'all'}},
-                            'ends in five minutes': {'claudeAiOauth': {**oauth, 'expiresAt': (time.time() + 300) * 1000}}}.items():
+                            'bad scopes': {'claudeAiOauth': {**oauth, 'scopes': 'all'}}}.items():
             with self.subTest(name), self.assertRaises(live.LiveError):
                 self.perform(old, save=saved)
+
+    def test_a_renewed_login_whose_access_ends_soon_is_kept(self):
+        # The old refresh token is spent, so refusing the new one would sign the account out.
+        old, oauth = claude_pair()[0], claude_pair('renewed')[0]['claudeAiOauth']
+        for left in (300, -3600):  # The second is what a clock that runs ahead makes of it.
+            fresh = {'claudeAiOauth': {**oauth, 'expiresAt': (time.time() + left) * 1000}}
+            with self.subTest(left):
+                self.assertEqual(self.perform(old, save=fresh)[0], fresh)
+                with self.assertRaises(live.LiveError) as caught:
+                    self.perform(save=fresh)  # A first sign-in: nothing is lost by asking again.
+                self.assertEqual(caught.exception.code, 'auth_expiry')
+        old['claudeAiOauth']['expiresAt'] = (time.time() + 300) * 1000
+        with self.assertRaises(live.LiveError) as caught:
+            self.perform(old, save=old)  # Claude renewed nothing: a failure, to be retried and counted.
+        self.assertEqual(caught.exception.code, 'auth_expiry')
 
     def test_start_that_was_not_confirmed_is_a_failure(self):
         for reply in ({}, {**ANSWER, 'type': 'result'}, {**ANSWER, 'response': {**ANSWER['response'], 'request_id': 'another'}},

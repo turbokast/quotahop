@@ -275,6 +275,45 @@ class CycleTests(Base):
         self.put({'max-1': entry}, {'max-1': {**providers.record('claude', auth, entry), 'state': 'cli_owned', 'ownership': 'cli'}})
         self.assertEqual(self.row('max-1', renewal.cycle(self.store, KEY))['state'], 'ready')
 
+    def test_a_renewed_login_that_ends_soon_is_kept_and_the_failure_is_counted(self):
+        # The old refresh token is spent, so only the newest login may ever be sent.
+        clock = [time.time()]
+        for left in (300, -3600, None):
+            with self.subTest(left), patch.object(renewal.time, 'time', side_effect=lambda: clock[0]):
+                self.put(saved={'codex-1': test_auth_renewal.record(self.auth, self.entry, True)})
+                self.put(entries={'codex-1': self.entry})
+                self.send.reset_mock()
+                sent, given = [], [self.auth]
+
+                def perform(auth):
+                    sent.append(auth)
+                    fresh, entry = fake_pair(f'new-{len(sent)}', expiry=clock[0] + (left or 9000))
+                    given.append(fresh)
+                    return fresh, entry if left else {**entry, 'expires_at': None}
+                with patch.object(codex, 'perform', side_effect=perform):
+                    for delay in renewal.RETRY_DELAYS:
+                        renewal.cycle(self.store, KEY)
+                        item = self.grants()['codex-1']
+                        self.assertEqual((item['state'], item['auth'], item['retry']['code']), ('ready', given[-1], 'auth_expiry'))
+                        self.assertEqual(live.load_vault(self.store)['codex-1'], item['entry'])
+                        clock[0] += delay - 1
+                        renewal.cycle(self.store, KEY)  # Not due yet.
+                        self.assertEqual(self.row('codex-1')['attempt'], len(sent))
+                        clock[0] += 1
+                    renewal.cycle(self.store, KEY)
+                self.assertEqual(sent, given[:-1])  # Each login sent once, always the newest.
+                item = self.grants()['codex-1']
+                self.assertEqual((item['state'], item['reason'], item['auth']), ('suspended', 'retries_exhausted', given[-1]))
+                self.send.assert_called_once()
+
+    def test_a_full_renewal_after_a_short_one_ends_the_retries(self):
+        self.put(saved={'codex-1': {**test_auth_renewal.record(self.auth, self.entry, True), 'retry': {'count': 3, 'since': 5, 'code': 'auth_expiry'}}})
+        fresh, entry = fake_pair('new')
+        with patch.object(codex, 'perform', return_value=(fresh, entry)):
+            renewal.cycle(self.store, KEY)
+        item = self.grants()['codex-1']
+        self.assertEqual((item['auth'], item['next_at'], 'retry' in item), (fresh, entry['expires_at'] - 300, False))
+
     def test_a_row_that_is_gone_or_now_means_another_provider_loses_the_old_grant(self):
         other = {'id': 'codex-1', 'name': 'Other', 'plan': 'max_20x'}
         for accounts in (self.accounts[:-2], [*self.accounts[:-2], other]):
