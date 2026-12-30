@@ -401,7 +401,7 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
         import cli_ownership
         credential_path, metadata_path = paths()
         backup = record = None
-        restored = False
+        restored = unsaved = False
         if undo:
             backup = read_backup(store, key, (credential_path, metadata_path))
             holder = returned_to(accounts, entries, auth_renewal.records(store, key), backup)
@@ -539,7 +539,7 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
                         store.delete(BACKUP)
                     auth_renewal.write_status(store, key, accounts)
                 except (live.LiveError, OSError):
-                    pass  # The undo itself is done. The worker's next cycle or the kept record covers the rest.
+                    unsaved = True  # The undo itself is done, so say so rather than fail.
             elif restored and (mirrored is not None or not replaced.get("refreshToken")):
                 store.delete(BACKUP)
         from claude_usage import duration
@@ -553,7 +553,8 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
                 auth_renewal.write_status(store, key, accounts)
             except live.LiveError:
                 pass
-        return {"message": ("Restored the previous Claude Code authentication." if undo or restored else
+        return {"message": ("Restored the previous Claude Code authentication. The login it replaced could not be saved for renewal: sign in to that one again when you next need it." if unsaved else
+                "Restored the previous Claude Code authentication." if undo or restored else
                 "Switched Claude Code. Claude Code renews this login while active; the previous login returned to QuotaHop's background renewal." if handoff is not None and reclaimed else
                 "Switched Claude Code. Claude Code renews this login while active; QuotaHop will take back the previous login when its background worker next runs." if handoff is not None else
                 f"Switched Claude Code. This saved login cannot renew itself: it lasts {duration(oauth['expiresAt'] / 1000 - time.time())}, then Claude Code asks you to sign in. "

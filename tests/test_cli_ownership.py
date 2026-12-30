@@ -630,6 +630,29 @@ class OwnershipTests(unittest.TestCase):
         self.assertTrue(switch.switch(self.store, accounts, "max-b")["changed"])
         self.assertEqual(self.cli(), fresh["claudeAiOauth"])
 
+    def test_undo_says_when_the_login_it_replaced_could_not_be_saved(self):
+        a, b = oauth("a", 1), oauth("b", 1)
+        real = app.Store.write
+        for name in (renewal.REGISTRY, switch.BACKUP):
+            with self.subTest(name):
+                self.store.write("accounts.json", {"accounts": self.accounts}, replace=True)
+                self.install("cli_owned", a, b_oauth=b)
+                self.write_cli(a)
+                switch.switch(self.store, self.accounts, "max-b")
+                live.remove_account(self.store, IDS["a"][1])
+                if name == switch.BACKUP:
+                    live.remove_account(self.store, IDS["b"][1])
+
+                def write(store, target, *args, **kwargs):
+                    if target == name:
+                        raise OSError("fake disk full")
+                    return real(store, target, *args, **kwargs)
+                with patch.object(app.Store, "write", write):
+                    message = switch.switch(self.store, [], undo=True)["message"]
+                self.assertIn("Restored", message)
+                self.assertIn("could not be saved", message)
+                self.assertEqual(self.cli(), a)
+
     def test_undo_keeps_the_only_copy_of_the_login_it_replaces(self):
         a, b = oauth("a", 1), oauth("b", 1)
         self.install("cli_owned", a, b_oauth=b)

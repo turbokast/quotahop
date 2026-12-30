@@ -575,7 +575,7 @@ and cannot renew itself, or was forgotten or removed and QuotaHop may have
 renewed it first. Otherwise it makes no network request and restores only
 those two fields from the record, and QuotaHop renews the login it replaced
 again if that login is saved. A successful undo deletes the record, unless it is
-needed for the only copy of the login just replaced; another switch replaces
+needed for the only renewable copy of the login just replaced; another switch replaces
 it. Reports never read it. Nothing is revoked server-side.
 
 ### Automatic switching at a usage limit
