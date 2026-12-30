@@ -289,8 +289,8 @@ class CycleTests(Base):
         auth, entry = claude_pair()
         auth['claudeAiOauth']['refreshTokenExpiresAt'] = (time.time() - 60) * 1000
         self.put({'max-1': entry}, {'max-1': {**providers.record('claude', auth, entry), 'state': 'cli_owned', 'ownership': 'cli'}})
-        renewal.cycle(self.store, KEY)
-        self.assertEqual(self.grants()['max-1']['state'], 'cli_owned')
+        self.assertEqual(self.row('max-1', renewal.cycle(self.store, KEY))['state'], 'cli_owned')
+        self.assertIn('Claude Code: use /login', self.send.call_args[0][1])
 
     def test_an_older_record_that_stopped_for_good_stays_stopped(self):
         auth, entry = claude_pair()
