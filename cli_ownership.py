@@ -180,6 +180,37 @@ def mirror_outgoing(store, key):
     return current
 
 
+def take_back(ident, item, entries, now):
+    """QuotaHop renews this grant from now on; Claude Code no longer holds it."""
+    import auth_renewal
+    entry = entry_for(item['auth'], entries.get(ident) or item['entry'])
+    item.update(entry=entry, state='ready', ownership='private', published=auth_renewal.digest(entry),
+                next_at=entry['expires_at'] - 300, updated_at=now)
+    auth_renewal.healthy(item)
+    entries[ident] = entry
+
+
+def return_replaced(store, key, oauth):
+    """Take back the login an undo just replaced; False if it is saved nowhere here.
+
+    Caller holds the vault lock and Claude Code's refresh locks. A later sync
+    cannot do this when the login undo put back belongs to no saved row.
+    """
+    import auth_renewal
+    refresh = oauth.get('refreshToken')
+    saved = auth_renewal.records(store, key)
+    held = [ident for ident, item in saved.items()
+            if refresh and item['auth'].get('claudeAiOauth', {}).get('refreshToken') == refresh]
+    due = [ident for ident in held if saved[ident]['state'] in ('cli_owned', 'legacy_hold')]
+    if len(held) == 1 and due and grant(saved[held[0]]['auth']['claudeAiOauth']):
+        entries, _, salt = live.unlock_vault(store.read('vault.json'), None, key=key)
+        entries = dict(entries)
+        take_back(held[0], saved[held[0]], entries, time.time())
+        store.write(auth_renewal.REGISTRY, auth_renewal.seal(saved, key), replace=True)
+        store.write('vault.json', live.encrypt_vault(entries, key, salt), replace=True)
+    return bool(held)
+
+
 def reconcile(store, key, accounts, entries, saved, oauth):
     """Caller holds the vault lock. Returns (saved, entries, cli_account_id).
 
@@ -201,11 +232,7 @@ def reconcile(store, key, accounts, entries, saved, oauth):
         if item['state'] in ('cli_owned', 'legacy_hold') and grant(item['auth']['claudeAiOauth']):
             if cli_grant and item['auth']['claudeAiOauth']['refreshToken'] == cli_grant['claudeAiOauth']['refreshToken']:
                 continue  # Same grant still in the CLI under an unknown identity: never two owners.
-            entry = entry_for(item['auth'], entries.get(ident) or item['entry'])
-            item.update(entry=entry, state='ready', ownership='private', published=auth_renewal.digest(entry),
-                        next_at=entry['expires_at'] - 300, updated_at=now)
-            auth_renewal.healthy(item)
-            entries[ident] = entry
+            take_back(ident, item, entries, now)
     if current is not None and cli_grant is not None:
         item = saved.get(current)
         entry = entry_for(cli_grant, entries.get(current) or (item or {}).get('entry'))

@@ -617,9 +617,30 @@ class OwnershipTests(unittest.TestCase):
         accounts = [account for account in self.accounts if account["id"] == "max-b"]
         self.assertIn("Restored", switch.switch(self.store, accounts, undo=True)["message"])
         self.assertEqual(self.cli(), a)
-        # The login it replaced stays saved, with its refresh token.
-        renewal.cycle(self.store, KEY)
-        self.assertEqual(self.records()["max-b"]["auth"]["claudeAiOauth"], b)
+        self.assertFalse((self.store.path / switch.BACKUP).exists())
+        # QuotaHop renews the login it replaced again, though it does not know the one put back.
+        self.assertEqual(self.records()["max-b"]["state"], "ready")
+        self.assertEqual([r["state"] for r in renewal.status(self.store, accounts)["accounts"]], ["ready"])
+        self.renew.side_effect = None
+        fresh = {"claudeAiOauth": oauth("b", 2)}
+        self.renew.return_value = (fresh, ownership.entry_for(fresh))
+        renewal.cycle(self.store, KEY, now=time.time() + 8 * 3600 - 200)
+        self.renew.assert_called_once()
+        self.assertEqual(self.records()["max-b"]["auth"], fresh)
+        self.assertTrue(switch.switch(self.store, accounts, "max-b")["changed"])
+        self.assertEqual(self.cli(), fresh["claudeAiOauth"])
+
+    def test_undo_keeps_the_only_copy_of_the_login_it_replaces(self):
+        a, b = oauth("a", 1), oauth("b", 1)
+        self.install("cli_owned", a, b_oauth=b)
+        self.write_cli(a)
+        switch.switch(self.store, self.accounts, "max-b")
+        for name in "ab":
+            live.remove_account(self.store, IDS[name][1])
+        # Both rows are gone, so the undo record is the only place left; undo works both ways.
+        for expected in (a, b, a):
+            self.assertTrue(switch.switch(self.store, [], undo=True)["changed"])
+            self.assertEqual(self.cli(), expected)
 
     def test_undo_that_failed_half_way_can_be_tried_again(self):
         a, b = oauth("a", 1), oauth("b", 1)

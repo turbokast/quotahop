@@ -318,18 +318,19 @@ def returned_to(accounts, entries, saved, backup):
             holder = found[0]
             break
     if holder is None:
-        # Forgotten or removed since. The record's copy is still good if QuotaHop
-        # never renewed the login: a forgotten row still has the same access token,
-        # and a removed one was never due (renewal starts five minutes before expiry).
+        # Forgotten or removed since. The record's copy is outdated if QuotaHop
+        # renewed the login: a forgotten row then has a new access token. A removed
+        # row leaves no trace, so its login must not have been due yet (renewal
+        # starts five minutes before expiry).
         login, now = backup["claudeAiOauth"], time.time()
         expiry = login.get("expiresAt")
-        expiry = expiry / 1000 if type(expiry) in (int, float) else None
+        expiry = expiry if type(expiry) in (int, float) else None  # Milliseconds.
         if noted is not None and (entries[noted].get("access_token") != login.get("accessToken") if noted in entries
-                                  else expiry is None or expiry <= now + 300):
+                                  else expiry is None or expiry <= (now + 300) * 1000):
             fail(f"QuotaHop no longer holds the previous login ({label}) and the undo copy may be outdated. No authentication changed. Sign in to it again in Claude Code.")
         import auth_renewal
         signin = auth_renewal.signin_expiry({"auth": {"claudeAiOauth": login}})
-        if expiry is not None and expiry <= now + 60 and (not refresh or signin is not None and signin <= now + 60):
+        if expiry is not None and expiry <= (now + 60) * 1000 and (not refresh or signin is not None and signin <= now + 60):
             fail(f"The previous login ({label}) has ended and cannot renew itself, so going back would sign Claude Code out. No authentication changed. Sign in to it again in Claude Code.")
         return None
     state = rows[holder]["state"]
@@ -527,7 +528,19 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
                     pass
                 raise
             # Keep the new record if it holds the only copy of the login just replaced.
-            if undo or restored and (mirrored is not None or not current["claudeAiOauth"].get("refreshToken")):
+            replaced = current["claudeAiOauth"]
+            if undo:
+                try:
+                    saved_here = cli_ownership.return_replaced(store, key, replaced)
+                    if replaced.get("refreshToken") and not saved_here:
+                        store.write(BACKUP, live.encrypt_vault({**backup, "installed_token": oauth["accessToken"], "account_id": None,
+                            "claudeAiOauth": replaced, "oauthAccount": config["oauthAccount"]}, key, salt), replace=True)
+                    else:
+                        store.delete(BACKUP)
+                    auth_renewal.write_status(store, key, accounts)
+                except (live.LiveError, OSError):
+                    pass  # The undo itself is done. The worker's next cycle or the kept record covers the rest.
+            elif restored and (mirrored is not None or not replaced.get("refreshToken")):
                 store.delete(BACKUP)
         from claude_usage import duration
         reclaimed = False

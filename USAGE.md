@@ -573,8 +573,9 @@ so undo switches back to that subscription with its latest copy, under the same
 checks as `--switch`. It refuses if that login has stopped renewing, has ended
 and cannot renew itself, or was forgotten or removed and QuotaHop may have
 renewed it first. Otherwise it makes no network request and restores only
-those two fields from the record. A successful undo deletes the record,
-unless it holds the only copy of the login just replaced; another switch replaces
+those two fields from the record, and QuotaHop renews the login it replaced
+again if that login is saved. A successful undo deletes the record, unless it is
+needed for the only copy of the login just replaced; another switch replaces
 it. Reports never read it. Nothing is revoked server-side.
 
 ### Automatic switching at a usage limit

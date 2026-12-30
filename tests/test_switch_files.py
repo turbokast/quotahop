@@ -298,6 +298,7 @@ class UndoTests(Base):
             self.assertIn('no longer holds', self.refused_undo())
         self.backup(claudeAiOauth={**oauth, 'expiresAt': None}, account_id='row-that-is-gone')
         self.assertIn('no longer holds', self.refused_undo())
+        oauth['expiresAt'] = int((now + 330) * 1000)  # Just before it is due.
         self.backup(claudeAiOauth=oauth, account_id='row-that-is-gone')
         self.assertTrue(self.undo()['changed'])
         self.assertEqual(json.loads(self.creds.read_text())['claudeAiOauth'], oauth)
