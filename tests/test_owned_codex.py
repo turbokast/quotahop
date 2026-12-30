@@ -107,14 +107,14 @@ class RenewalProcessTests(unittest.TestCase):
             self.assertEqual((self.root / 'terminal').read_text(), '')
 
     def test_an_endless_or_oversized_answer_ends_the_sign_in(self):
-        for script, code in (('while True: print(\'{"method": "news"}\')', 'auth_protocol'),
-                             (f'print("x" * {live.MAX_BYTES + 70000})', 'auth_protocol'),
-                             ('import time; print("half an answer", end="", flush=True); time.sleep(60)', 'auth_timeout')):
+        for script, code, limit in (('while True: print(\'{"method": "news"}\')', 'auth_protocol', 30),
+                                    (f'print("x" * {live.MAX_BYTES + 70000})', 'auth_protocol', 30),
+                                    ('import time; print("half an answer", end="", flush=True); time.sleep(60)', 'auth_timeout', 0.5)):
             with self.subTest(script), isolated_auth.process([sys.executable, '-c', script]) as child:
                 rpc = native.Rpc(child)
                 self.addCleanup(rpc.selector.close)
                 with self.assertRaises(live.LiveError) as caught:
-                    rpc.call('account/read', {'refreshToken': True}, timeout=0.5)
+                    rpc.call('account/read', {'refreshToken': True}, timeout=limit)
                 self.assertEqual(caught.exception.code, code)
 
     def test_a_saved_file_others_could_change_is_not_trusted(self):

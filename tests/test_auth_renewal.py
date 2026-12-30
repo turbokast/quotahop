@@ -339,13 +339,15 @@ class RenewalTests(unittest.TestCase):
         self.assertEqual(live.load_vault(self.store)['codex-1'], self.entry)
 
     def test_lock_serializes_enrollment_and_worker(self):
-        with renewal.worker_lock(self.store):
-            self.assertTrue(renewal.running(self.store))
-            with self.assertRaises(live.LiveError):
-                renewal.start(self.store, self.path)
-            with self.assertRaises(live.LiveError):
-                renewal.enroll(self.store, self.accounts, EMAIL)
-        self.assertFalse(renewal.running(self.store))
+        with app.Store(self.path) as other, patch.object(native, 'perform', return_value=fake_pair('new')) as call:
+            with renewal.worker_lock(other):
+                for attempt in (lambda: renewal.enroll(self.store, self.accounts, EMAIL), lambda: renewal.start(self.store, self.path, key=KEY)):
+                    with self.assertRaises(live.LiveError) as caught:
+                        attempt()
+                    self.assertEqual(caught.exception.code, 'renewal_busy')
+            call.assert_not_called()
+            self.assertEqual(renewal.records(self.store, KEY), {})
+            renewal.enroll(self.store, self.accounts, EMAIL)  # Nothing else was in the way.
 
     def test_stop_request_prevents_new_refresh(self):
         self.save()
