@@ -86,6 +86,7 @@ Next) minimises wasted allowance:
   sorted by when all exhausted windows are due to reset, where known.
 - `--switch-next` and the panel's Next skip a login whose renewal has stopped
   once it has under ten minutes of access left; `--switch` can still pick it.
+  The panel checks this again when you confirm.
 - Errors, unconfigured accounts, historical snapshots, and accounts with no
   reported main-window usage come last.
 

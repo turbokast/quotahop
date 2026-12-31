@@ -1,5 +1,6 @@
 """Single-owner hand-back between Claude Code and QuotaHop. Fake files only."""
 import contextlib
+import datetime as dt
 import io
 import json
 import os
@@ -13,7 +14,10 @@ import auth_renewal as renewal
 import claude_switch as switch
 import claude_usage as app
 import cli_ownership as ownership
+import credential_state
 import live_usage as live
+import panel_switch
+import usage_panel
 
 KEY, SALT = b"k" * 32, b"s" * 16
 IDS = {"a": ("00000000-0000-4000-8000-00000000000a", "a@example.test"),
@@ -814,6 +818,30 @@ class OwnershipTests(unittest.TestCase):
             fetch.assert_called_once()
             self.assertEqual((self.cli(), list(passes)), (a, []))
             self.assertTrue(switch.switch(self.store, self.accounts, "max-b")["changed"])  # Asked for by name.
+
+    def test_panel_confirmation_refuses_a_login_that_reached_its_last_minutes(self):
+        # Previewed just over the limit, confirmed just under it: the preview's check is out of date.
+        a, short = oauth("a", 1), oauth("b", 1)
+        short["expiresAt"] = int((time.time() + 610) * 1000)
+        self.install("cli_owned", a, b_oauth=short)
+        saved = self.records()
+        saved["max-b"].update(state="suspended", reason="retries_exhausted")
+        self.store.write(renewal.REGISTRY, renewal.seal(saved, KEY), replace=True)
+        self.write_cli(a)
+        now = dt.datetime.now(dt.timezone.utc)
+        source = usage_panel.Source(self.store.path)
+        source.key, source.locked = KEY, False
+        entries = live.load_vault(self.store)
+        confirmation = {"target": {"id": "max-b", "plan": "max_20x"}, "expires_at": now + dt.timedelta(seconds=60),
+                        "current": credential_state.fingerprint(entries["max-a"], "claude"),
+                        "target_state": credential_state.fingerprint(entries["max-b"], "claude")}
+        later = now.timestamp() + 20
+        with patch.object(source, "check", return_value=True), \
+             patch.object(live, "fetch", return_value={"five_hour": {"utilization": 10, "resets_at": None}, "seven_day": None}):
+            with patch.object(switch.time, "time", return_value=later), self.assertRaisesRegex(live.LiveError, "about to end"):
+                panel_switch.execute(source, confirmation, now + dt.timedelta(seconds=20))
+            self.assertEqual(self.cli(), a)
+            self.assertTrue(panel_switch.execute(source, confirmation, now)["changed"])  # Still over the limit.
 
 
 if __name__ == "__main__":

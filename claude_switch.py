@@ -447,6 +447,10 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
                 usage = report([selected], store, dt.datetime.now(UTC), entries)["accounts"][0]
                 if recommendation(usage, dt.datetime.now(UTC))[0] >= 2:
                     fail("The confirmed subscription no longer has verified available usage. Refresh and choose again.")
+                # The preview's check may be a minute old. An explicit --switch still may.
+                state = (auth_renewal.records(store, key).get(selected["id"]) or {}).get("state")
+                if auth_renewal.last_minutes(state, entry.get("expires_at"), time.time()):
+                    fail("This login is about to end. Refresh and choose again. No authentication changed.")
             oauth, account = target_auth(selected, entry)
             handoff = auth_renewal.claude_handoff(store, key, selected['id'], entry)
             if handoff is not None:
