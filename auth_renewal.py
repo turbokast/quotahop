@@ -133,6 +133,11 @@ def stop_renewal(item, reason):
     item.pop('retry', None)
 
 
+def last_minutes(state, expires_at, now):
+    """A stopped login on its last minutes: fine for a report, never a login to suggest or pick."""
+    return state == 'suspended' and expires_at is not None and expires_at < now + SHORT_ACCESS
+
+
 def healthy(item):
     for field in ('retry', 'reason', 'blocked'):
         item.pop(field, None)

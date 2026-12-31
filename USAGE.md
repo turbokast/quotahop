@@ -84,6 +84,8 @@ Next) minimises wasted allowance:
   empty account.
 - Accounts at or above 100% in either window come after usable accounts,
   sorted by when all exhausted windows are due to reset, where known.
+- `--switch-next` and the panel's Next skip a login whose renewal has stopped
+  once it has under ten minutes of access left; `--switch` can still pick it.
 - Errors, unconfigured accounts, historical snapshots, and accounts with no
   reported main-window usage come last.
 

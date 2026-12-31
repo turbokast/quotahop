@@ -344,10 +344,12 @@ def returned_to(accounts, entries, saved, backup):
     return holder
 
 
-def recommended_account(store, accounts, entries, plan=None, jobs=4, exclude=frozenset()):
+def recommended_account(store, accounts, entries, plan=None, jobs=4, exclude=frozenset(), states=None):
     """One live usage cycle; same ranking as the table, usable Claude rows only."""
     import datetime as dt
+    from auth_renewal import last_minutes
     from claude_usage import UTC, concurrent_report, recommendation, sort_report
+    states = states or {}
     if plan not in (None, "max_20x", "team_premium"):
         fail("Automatic switching supports Claude subscriptions only.")
     candidates = []
@@ -357,6 +359,8 @@ def recommended_account(store, accounts, entries, plan=None, jobs=4, exclude=fro
         try:
             select([account], entries, account["id"], plan)
         except live.LiveError:
+            continue
+        if last_minutes(states.get(account["id"]), (entries.get(account["id"]) or {}).get("expires_at"), time.time()):
             continue
         candidates.append(account)
     now = dt.datetime.now(UTC)
@@ -426,7 +430,8 @@ def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=Fal
             if not dry_run:
                 import saved_refresh
                 entries, _ = saved_refresh.synchronize(store, accounts, entries, key, salt)
-            selector = recommended_account(store, accounts, entries, plan, jobs, exclude)
+            states = {ident: item["state"] for ident, item in auth_renewal.records(store, key).items()}
+            selector = recommended_account(store, accounts, entries, plan, jobs, exclude, states)
         handoff = None
         if undo:
             oauth, account = backup["claudeAiOauth"], backup["oauthAccount"]

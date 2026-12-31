@@ -243,6 +243,7 @@ def remaining(row, key):
 
 def next_account(rows, active, now, *, preview=False):
     """Same ranking as the CLI, restricted to verified usable alternatives."""
+    from auth_renewal import last_minutes
     candidates = []
     for row in rows:
         if not preview and (row["id"] == active["id"] or row.get("selected") is not False):
@@ -251,6 +252,8 @@ def next_account(rows, active, now, *, preview=False):
             continue
         expiry = row.get("credential_expires_at")
         if expiry is not None and expiry <= now.timestamp() + 60:
+            continue
+        if last_minutes(row.get("renewal_state"), expiry, now.timestamp()):
             continue
         if row["provider"] == "claude" and row.get("switch_readiness") != "ready":
             continue

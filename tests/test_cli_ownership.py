@@ -787,6 +787,28 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual((self.cli(), self.store.read(switch.BACKUP)), (b, record))
         self.assertTrue(switch.switch(self.store, self.accounts, "max-a")["changed"])
 
+    def test_automatic_switch_passes_over_a_login_kept_by_the_last_retry(self):
+        # B's last retry gained seven minutes: reports may use them, a switch would strand Claude Code.
+        old, short = oauth("b", 1), oauth("b", 2)
+        old["expiresAt"], short["expiresAt"] = int((time.time() - 60) * 1000), int((time.time() + 420) * 1000)
+        a = oauth("a", 1)
+        self.install("cli_owned", a, b_oauth=old)
+        saved = self.records()
+        saved["max-b"].update(next_at=time.time() - 1, retry={"count": len(renewal.RETRY_DELAYS), "since": 5.0, "code": "auth_expiry"})
+        self.store.write(renewal.REGISTRY, renewal.seal(saved, KEY), replace=True)
+        self.write_cli(a)
+        self.renew.side_effect = None
+        self.renew.return_value = ({"claudeAiOauth": short}, ownership.entry_for({"claudeAiOauth": short}))
+        renewal.cycle(self.store, KEY)
+        self.assertEqual(self.records()["max-b"]["state"], "suspended")
+        self.assertEqual(live.load_vault(self.store)["max-b"]["access_token"], short["accessToken"])
+        with patch.object(live, "fetch", return_value={"five_hour": {"utilization": 10, "resets_at": None}, "seven_day": None}) as fetch:
+            with self.assertRaisesRegex(live.LiveError, "1 auth not ready"):
+                switch.switch(self.store, self.accounts, automatic=True, exclude={"max-a"})
+            fetch.assert_not_called()
+            self.assertEqual(self.cli(), a)
+            self.assertTrue(switch.switch(self.store, self.accounts, "max-b")["changed"])  # Asked for by name.
+
 
 if __name__ == "__main__":
     unittest.main()
