@@ -807,6 +807,12 @@ class OwnershipTests(unittest.TestCase):
                 switch.switch(self.store, self.accounts, automatic=True, exclude={"max-a"})
             fetch.assert_not_called()
             self.assertEqual(self.cli(), a)
+            # Also when it drops under the limit while usage is being checked.
+            passes = iter((False, True))
+            with patch.object(renewal, "last_minutes", side_effect=lambda *a: next(passes)), self.assertRaises(live.LiveError):
+                switch.switch(self.store, self.accounts, automatic=True, exclude={"max-a"})
+            fetch.assert_called_once()
+            self.assertEqual((self.cli(), list(passes)), (a, []))
             self.assertTrue(switch.switch(self.store, self.accounts, "max-b")["changed"])  # Asked for by name.
 
 

@@ -294,7 +294,7 @@ class PlumbingTests(unittest.TestCase):
         def report(candidates, *a):
             seen.extend(c["id"] for c in candidates)
             return {"accounts": []}
-        with patch.object(claude_switch, "select", lambda *a: None), \
+        with patch.object(claude_switch, "select", lambda *a: (None, {})), \
                 patch("claude_usage.concurrent_report", report):
             with self.assertRaises(live.LiveError):
                 claude_switch.recommended_account(None, ACCOUNTS, {}, exclude={"max-1"})

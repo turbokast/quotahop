@@ -352,17 +352,19 @@ def recommended_account(store, accounts, entries, plan=None, jobs=4, exclude=fro
     states = states or {}
     if plan not in (None, "max_20x", "team_premium"):
         fail("Automatic switching supports Claude subscriptions only.")
+
+    def usable(rows, ident):
+        try:
+            entry = select(rows, entries, ident, plan)[1]
+        except live.LiveError:
+            return False
+        return not last_minutes(states.get(ident), entry.get("expires_at"), time.time())
     candidates = []
     for account in accounts:
         if account["plan"] not in ("max_20x", "team_premium") or (plan and account["plan"] != plan) or account["id"] in exclude:
             continue
-        try:
-            select([account], entries, account["id"], plan)
-        except live.LiveError:
-            continue
-        if last_minutes(states.get(account["id"]), (entries.get(account["id"]) or {}).get("expires_at"), time.time()):
-            continue
-        candidates.append(account)
+        if usable([account], account["id"]):
+            candidates.append(account)
     now = dt.datetime.now(UTC)
     data = concurrent_report(candidates, store, now, entries, jobs)
     now = dt.datetime.now(UTC)
@@ -370,11 +372,8 @@ def recommended_account(store, accounts, entries, plan=None, jobs=4, exclude=fro
         if recommendation(row, now)[0] >= 2:
             continue
         # Expiry can pass during the network checks.
-        try:
-            select(candidates, entries, row["id"], plan)
-        except live.LiveError:
-            continue
-        return row["id"]
+        if usable(candidates, row["id"]):
+            return row["id"]
     from collections import Counter
     from claude_usage import error_label
     counts = Counter()

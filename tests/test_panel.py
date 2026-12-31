@@ -219,6 +219,8 @@ class RenderTests(unittest.TestCase):
         rows[5].update(credential_expires_at=NOW.timestamp() + 420, renewal_state='ready')
         self.assertEqual(panel.next_account(rows, active, NOW)['id'], rows[5]['id'])
         rows[5]['renewal_state'] = 'suspended'  # Its last minutes: nothing will renew it.
+        self.assertIsNone(panel.next_account([active, rows[5]], active, NOW))
+        self.assertEqual(panel.unavailable_reason([rows[5]], NOW), 'Ending soon · re-enroll')
         self.assertEqual(panel.next_account(rows, active, NOW)['id'], rows[6]['id'])
         rows[5]['credential_expires_at'] = NOW.timestamp() + 3600
         self.assertEqual(panel.next_account(rows, active, NOW)['id'], rows[5]['id'])

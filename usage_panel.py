@@ -262,6 +262,7 @@ def next_account(rows, active, now, *, preview=False):
 
 
 def unavailable_reason(rows, now):
+    from auth_renewal import last_minutes
     if not rows:
         return "No other sub"
     expired = [r for r in rows if r.get("switch_readiness") in ("expired", "expiring")]
@@ -279,6 +280,9 @@ def unavailable_reason(rows, now):
         return f"{len(expired)} expired · rest unusable"
     if all(app.recommendation(r, now)[0] == 2 for r in rows):
         return "At quota limit"
+    if any(last_minutes(r.get("renewal_state"), r.get("credential_expires_at"), now.timestamp())
+           and app.recommendation(r, now)[0] < 2 for r in rows):
+        return "Ending soon · re-enroll"
     return "Usage/auth unverified"
 
 
