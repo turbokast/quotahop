@@ -838,10 +838,17 @@ class OwnershipTests(unittest.TestCase):
         later = now.timestamp() + 20
         with patch.object(source, "check", return_value=True), \
              patch.object(live, "fetch", return_value={"five_hour": {"utilization": 10, "resets_at": None}, "seven_day": None}):
-            with patch.object(switch.time, "time", return_value=later), self.assertRaisesRegex(live.LiveError, "about to end"):
+            with patch.object(switch.time, "time", return_value=later), self.assertRaisesRegex(live.LiveError, "^Not switched: that login ends soon"):
                 panel_switch.execute(source, confirmation, now + dt.timedelta(seconds=20))
             self.assertEqual(self.cli(), a)
             self.assertTrue(panel_switch.execute(source, confirmation, now)["changed"])  # Still over the limit.
+            # One that still renews may be short: Claude Code renews it.
+            saved["max-b"].update(state="ready", next_at=now.timestamp() + 60)
+            saved["max-b"].pop("reason")
+            self.store.write(renewal.REGISTRY, renewal.seal(saved, KEY), replace=True)
+            self.write_cli(a)
+            with patch.object(switch.time, "time", return_value=later):
+                self.assertTrue(panel_switch.execute(source, confirmation, now + dt.timedelta(seconds=20))["changed"])
 
 
 if __name__ == "__main__":
