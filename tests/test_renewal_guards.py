@@ -304,6 +304,11 @@ class CycleTests(Base):
                 self.assertEqual(sent, given[:-1])  # Each login sent once, always the newest.
                 item = self.grants()['codex-1']
                 self.assertEqual((item['state'], item['reason'], item['auth']), ('suspended', 'retries_exhausted', given[-1]))
+                # Reports read the vault: the access it just gained must reach them, then the record is settled.
+                self.assertEqual(live.load_vault(self.store)['codex-1'], item['entry'])
+                self.assertEqual(item['published'], renewal.digest(item['entry']))
+                renewal.cycle(self.store, KEY)
+                self.assertEqual(self.grants()['codex-1'], item)
                 self.send.assert_called_once()
 
     def test_a_full_renewal_after_a_short_one_ends_the_retries(self):

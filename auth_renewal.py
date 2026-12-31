@@ -637,6 +637,7 @@ def cycle(store, key, now=None):
                     ending.append((valid[ident]['name'] + ' (' + valid[ident]['plan'] + ')', ends, item['state'] == 'cli_owned'))
             if item['state'] != 'ready':
                 continue
+            renewed = False
             current_digest = digest(entries.get(ident, {}))
             if current_digest not in (item['published'], digest(item['entry'])):
                 stop_renewal(item, 'vault_changed')
@@ -666,6 +667,7 @@ def cycle(store, key, now=None):
                         stop_renewal(item, 'account_mismatch')
                     else:
                         item.update(auth=fresh, entry=entry, state='ready', updated_at=time.time())
+                        renewed = True
                         ends = entry.get('expires_at')
                         if ends and ends >= time.time() + SHORT_ACCESS:
                             item['next_at'] = ends - 300
@@ -688,7 +690,8 @@ def cycle(store, key, now=None):
                     else:
                         retry_later(item, getattr(exc, 'code', 'error'), time.time())
                 store.write(REGISTRY, seal(saved, key), replace=True)
-            if item['state'] == 'ready':
+            # Access gained by the last retry is still good for reports, though renewal has stopped.
+            if item['state'] == 'ready' or renewed:
                 if entries.get(ident) != item['entry']:
                     entries[ident] = item['entry']
                     store.write('vault.json', live.encrypt_vault(entries, key, salt), replace=True)
