@@ -309,6 +309,28 @@ class SettingsTests(unittest.TestCase):
                                            "recent_switches": 0, "last_switch": None, "last_result": None})
         self.assertIn("! Not working: the hook cannot run", shown)
 
+    def test_status_says_when_the_hook_command_has_a_broken_quote(self):
+        with patch("login_keyring.enabled", return_value=True):
+            auto_switch.enable(self.tmp.name, self.path)
+        value = json.loads(self.path.read_text())
+        good = value["hooks"]["StopFailure"][-1]  # The first one belongs to another tool.
+        broken = json.loads(json.dumps(good))
+        broken["hooks"][0]["command"] = good["hooks"][0]["command"].replace(" -B ", ' -B "', 1)
+        self.assertNotEqual(broken, good)
+
+        def problem_with(*groups):
+            value["hooks"]["StopFailure"] = list(groups)
+            self.path.write_text(json.dumps(value))
+            return auto_switch.problem(self.path)
+        self.assertEqual(problem_with(broken), "the hook cannot run, its command has an unmatched quote. Run --auto-switch enable again")
+        self.assertIsNone(problem_with(broken, good))  # One working hook is enough, in either order.
+        self.assertIsNone(problem_with(good, broken))
+        problem_with(broken)
+        with patch("login_keyring.enabled", return_value=True):
+            auto_switch.enable(self.tmp.name, self.path)  # The advice given really repairs it.
+        self.assertIsNone(auto_switch.problem(self.path))
+        self.assertEqual(len(json.loads(self.path.read_text())["hooks"]["StopFailure"]), 1)
+
     def test_rejects_invalid_settings(self):
         self.path.write_text('{"hooks": {"StopFailure": {}}}')
         with self.assertRaises(live.LiveError):

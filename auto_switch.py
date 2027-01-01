@@ -505,17 +505,19 @@ def problem(path=None):
         return None
     if value.get("disableAllHooks"):
         return "disableAllHooks is set in these settings, so the hook does not run"
-    missing = None
+    reason = None
     for command in commands:
         try:
             words = shlex.split(command)
         except ValueError:
-            words = []
+            reason = "its command has an unmatched quote"
+            continue
         # Our own command is absolute: PYTHON -B SCRIPT --data-dir DIR --auto-switch hook
         missing = next((w for w in words if w.startswith("/") and not os.path.exists(w)), None)
         if not missing:
             return None  # One working hook is enough.
-    return f"the hook cannot run, {missing} no longer exists. Run --auto-switch enable again"
+        reason = f"{missing} no longer exists"
+    return f"the hook cannot run, {reason}. Run --auto-switch enable again"
 
 
 def enable(data_dir, path=None):
