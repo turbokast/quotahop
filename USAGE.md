@@ -219,7 +219,7 @@ When no alternative is usable, the Next line says why:
 | `Throttled · quota unknown` | An alternative's usage check returned HTTP 429. |
 | `Check failed · quota unknown` | An alternative's check failed for another reason. |
 | `N expired · rest unusable` | Some alternatives expired and the rest cannot be used. |
-| `At quota limit` | Every alternative is exhausted. |
+| `At quota limit · 49m` | Every alternative is exhausted; the time, when known, is until the first one resets. |
 | `Ending soon · re-enroll` | An alternative has allowance, but its renewal stopped and under ten minutes of access are left. |
 | `Usage/auth unverified` | Usage or credentials could not be verified; nothing is claimed. |
 

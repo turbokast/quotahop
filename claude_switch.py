@@ -350,6 +350,7 @@ def just_checked(store, accounts, entries, exclude):
     The login that just hit its limit may well be the first one to reset."""
     import account_identity
     import quota_cache
+    from claude_usage import MIN_HEADROOM, UsageError
     rows = []
     for account in accounts:
         entry = entries.get(account["id"])
@@ -357,12 +358,16 @@ def just_checked(store, accounts, entries, exclude):
             continue
         try:
             found = quota_cache.peek(store, account["id"], entry)
-        except (live.LiveError, OSError, ValueError, KeyError):
+        except (live.LiveError, UsageError, OSError, ValueError, KeyError):
             continue  # Only a detail of a message; the refusal matters more.
         if found:
+            # Under the headroom limit counts as used up here, as in the limit check.
+            used = {key: {**window, "utilization": 100} if key in ("five_hour", "seven_day")
+                    and window.get("utilization") is not None and 100 - window["utilization"] < MIN_HEADROOM else window
+                    for key, window in found[0].items()}
             identity = account_identity.saved(entry)
             rows.append({**account, "name": account_identity.label(identity) if identity else account["name"],
-                         "provider": "claude", "status": "recent", "live": True, "usage": found[0], "captured_at": found[1]})
+                         "provider": "claude", "status": "recent", "live": True, "usage": used, "captured_at": found[1]})
     return rows
 
 

@@ -283,11 +283,11 @@ class SettingsTests(unittest.TestCase):
     def test_damaged_settings_file_is_named_and_left_alone(self):
         self.path.write_text('{"model": "opus",}')
         for action in (lambda: auto_switch.enable("/data", self.path), lambda: auto_switch.disable(self.path)):
-            with self.assertRaisesRegex(live.LiveError, "not valid JSON") as caught:
+            with self.assertRaisesRegex(live.LiveError, "could not be read safely") as caught:
                 action()
             self.assertIn(str(self.path), str(caught.exception))
         self.assertEqual(self.path.read_text(), '{"model": "opus",}')
-        self.assertIn("not valid JSON", auto_switch.problem(self.path))
+        self.assertIn("could not be read safely", auto_switch.problem(self.path))
 
     def test_status_says_when_the_hook_cannot_run(self):
         folder = Path(self.tmp.name) / "my data"
@@ -298,6 +298,9 @@ class SettingsTests(unittest.TestCase):
         value = json.loads(self.path.read_text())
         self.path.write_text(json.dumps({**value, "disableAllHooks": True}))
         self.assertIn("disableAllHooks", auto_switch.problem(self.path))
+        self.path.write_text(json.dumps(value))
+        self.path.write_text('{"hooks": {"StopFailure": 5}}')
+        self.assertFalse(auto_switch.installed(self.path))
         self.path.write_text(json.dumps(value))
         folder.rmdir()
         self.assertIn(f"{folder} no longer exists", auto_switch.problem(self.path))

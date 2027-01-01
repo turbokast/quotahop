@@ -433,8 +433,8 @@ def _read_settings(path):
     try:
         value = live.json_object(raw) if raw.strip() else {}
     except live.LiveError:
-        raise live.LiveError("settings_invalid", f"Claude Code's settings file is not valid JSON, so nothing was changed: {path}. "
-                                                 "Correct the file, then try again.") from None
+        raise live.LiveError("settings_invalid", f"Claude Code's settings file could not be read safely, so nothing was changed: {path}. "
+                                                 "Look for a JSON mistake or a setting written twice, then try again.") from None
     return raw, value
 
 
@@ -482,8 +482,14 @@ def installed(path=None):
         _, value = _read_settings(path or settings_path())
     except (live.LiveError, OSError):
         return False
-    groups = (value.get("hooks") or {}).get(HOOK_EVENT) if isinstance(value.get("hooks"), dict) else None
-    return any(_ours(h) for g in groups or [] if isinstance(g, dict) for h in g.get("hooks") or [])
+    return bool(_our_commands(value))
+
+
+def _our_commands(value):
+    hooks = value.get("hooks") if isinstance(value.get("hooks"), dict) else {}
+    groups = hooks.get(HOOK_EVENT) if isinstance(hooks.get(HOOK_EVENT), list) else []
+    return [h["command"] for g in groups if isinstance(g, dict) and isinstance(g.get("hooks"), list)
+            for h in g["hooks"] if _ours(h)]
 
 
 def problem(path=None):
@@ -491,17 +497,15 @@ def problem(path=None):
     try:
         _, value = _read_settings(path or settings_path())
     except live.LiveError:
-        return "the settings file is not valid JSON, so Claude Code may ignore the hook. Correct the file"
+        return "the settings file could not be read safely. Look for a JSON mistake or a setting written twice"
     except OSError:
         return "the settings file cannot be read"
-    hooks = value.get("hooks") if isinstance(value.get("hooks"), dict) else {}
-    groups = hooks.get(HOOK_EVENT) if isinstance(hooks.get(HOOK_EVENT), list) else []
-    commands = [h["command"] for g in groups if isinstance(g, dict) and isinstance(g.get("hooks"), list)
-                for h in g["hooks"] if _ours(h)]
+    commands = _our_commands(value)
     if not commands:
         return None
     if value.get("disableAllHooks"):
         return "disableAllHooks is set in these settings, so the hook does not run"
+    missing = None
     for command in commands:
         try:
             words = shlex.split(command)
@@ -509,9 +513,9 @@ def problem(path=None):
             words = []
         # Our own command is absolute: PYTHON -B SCRIPT --data-dir DIR --auto-switch hook
         missing = next((w for w in words if w.startswith("/") and not os.path.exists(w)), None)
-        if missing:
-            return f"the hook cannot run, {missing} no longer exists. Run --auto-switch enable again"
-    return None
+        if not missing:
+            return None  # One working hook is enough.
+    return f"the hook cannot run, {missing} no longer exists. Run --auto-switch enable again"
 
 
 def enable(data_dir, path=None):
@@ -574,7 +578,7 @@ def render_status(result):
              f"Worker running: {'yes' if result['worker_running'] else 'no'} · stopped sessions waiting: {result['pending_sessions']}",
              f"Automatic switches in the last {SWITCH_WINDOW // 60} min: {result['recent_switches']} of {MAX_SWITCHES}"]
     if result.get("problem"):
-        lines.insert(1, f"! Not working: {result['problem']}.")
+        lines.insert(1, f"! {'Not working' if result['enabled'] else 'Cannot check'}: {result['problem']}.")
     if result["last_switch"]:
         lines.append(f"Last switch: {when(result['last_switch'].get('at'))} to {result['last_switch'].get('account', '—')}")
     if result["last_result"]:

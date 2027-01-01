@@ -732,12 +732,15 @@ def wrap_cells(text, width):
 def fit_terminal(text, stream=None):
     """Wrap prose at spaces for a terminal; piped output is never changed.
 
-    Long words (paths, emails) stay whole so they can be copied."""
-    import textwrap
+    A long word (an email, a path without spaces) stays whole so it can be copied."""
     stream = stream or sys.stdout
     if not stream.isatty():
         return text
-    width = max(20, shutil.get_terminal_size((100, 24)).columns)
+    try:
+        width = int(os.environ.get("COLUMNS") or 0) or os.get_terminal_size(stream.fileno()).columns
+    except (OSError, ValueError, TypeError):
+        width = 0
+    width = max(20, width or shutil.get_terminal_size((100, 24)).columns)
     lines = text.split("\n")
     result = []
     for line in lines:
@@ -745,17 +748,25 @@ def fit_terminal(text, stream=None):
             result.append(line)
             continue
         indent = line[:len(line) - len(line.lstrip())]
-        result.append(textwrap.fill(line.strip(), width, initial_indent=indent,
-                                    subsequent_indent=indent + ("  " if len(lines) > 1 else ""),
-                                    break_long_words=False, break_on_hyphens=False))
+        current = indent
+        for word in line.split():
+            if current.strip() and display_width(current) + 1 + display_width(word) > width:
+                result.append(current)
+                current = indent + ("  " if len(lines) > 1 else "")
+            current += (" " if current.strip() else "") + word
+        result.append(current)
     return "\n".join(result)
 
 
 def first_reset(rows, now):
-    """(row, seconds) for the exhausted subscription that is usable again soonest, or None."""
-    waits = [(rank[1], index) for index, row in enumerate(rows)
-             if (rank := recommendation(row, now))[0] == 2 and rank[1] != float("inf")]
-    return (rows[min(waits)[1]], min(waits)[0]) if waits else None
+    """(row, seconds) for the exhausted subscription that is usable again soonest.
+
+    None when nothing is exhausted or any exhausted one has no known reset:
+    that one could be first."""
+    waits = [(rank[1], index) for index, row in enumerate(rows) if (rank := recommendation(row, now))[0] == 2]
+    if not waits or max(waits)[0] == float("inf"):
+        return None
+    return rows[min(waits)[1]], min(waits)[0]
 
 
 def render(data, now, *, verbose=False, color=False, width=None, ranked=False):

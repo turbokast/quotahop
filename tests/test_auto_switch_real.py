@@ -133,6 +133,17 @@ class RealSwitchTests(unittest.TestCase):
             message = self.stop_and_run()['message']
         self.assertRegex(message, r'First to reset: a@example\.test · .+ in 49m')
 
+    def test_first_to_reset_counts_a_nearly_empty_login_and_admits_an_unknown_time(self):
+        soon = (app.dt.datetime.now(app.UTC) + app.dt.timedelta(minutes=10, seconds=30)).isoformat()
+        for left, reset, expected in ((96, soon, r'First to reset: a@example\.test · .+ in 10m'), (100, None, r'at its limit\. No Claude')):
+            def request(method, url, token, account_id=None):
+                value = usage(100)
+                if token == self.a['accessToken']:
+                    value['five_hour'] = {'utilization': left, 'resets_at': reset}
+                return value
+            with self.subTest(left=left), patch.object(live.UsageClient, 'request', side_effect=request):
+                self.assertRegex(self.stop_and_run()['message'], expected)
+
     def test_login_quotahop_does_not_know_is_left_alone(self):
         stranger = oauth('c', 1)
         self.write_cli(stranger)
