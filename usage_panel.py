@@ -261,6 +261,13 @@ def next_account(rows, active, now, *, preview=False):
     return min(candidates, key=lambda row: app.recommendation(row, now), default=None)
 
 
+def limiting(row, now):
+    """The used-up window that resets last: until then the login is not usable."""
+    spent = [key for key in ("five_hour", "seven_day")
+             if (row["usage"].get(key) or {}).get("utilization") is not None and row["usage"][key]["utilization"] >= 100]
+    return max(spent, key=lambda key: app.timestamp(row["usage"][key]["resets_at"]))
+
+
 def unavailable_reason(rows, now):
     from auth_renewal import last_minutes
     if not rows:
@@ -279,7 +286,8 @@ def unavailable_reason(rows, now):
     if expired:
         return f"{len(expired)} expired · rest unusable"
     if all(app.recommendation(r, now)[0] == 2 for r in rows):
-        return "At quota limit"
+        first = app.first_reset(rows, now)
+        return "At quota limit" + (" · " + countdown(first[0]["usage"][limiting(first[0], now)]["resets_at"], now) if first else "")
     if any(last_minutes(r.get("renewal_state"), r.get("credential_expires_at"), now.timestamp())
            and app.recommendation(r, now)[0] < 2 for r in rows):
         return "Ending soon · re-enroll"

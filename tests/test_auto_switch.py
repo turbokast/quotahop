@@ -176,7 +176,7 @@ class WorkerTests(Base):
 
     def test_no_candidate_drops_queue_and_notifies(self):
         self.queue(SESSION)
-        error = live.LiveError("switch_refused", "Cannot verify a switchable Claude subscription: 6 at quota limit.")
+        error = live.LiveError("no_candidate", "Cannot verify a switchable Claude subscription: 6 at quota limit.")
         result, _, prompts = self.run_worker(verdict=True, switch=error)
         self.assertEqual(result["outcome"], "no_candidate")
         self.assertEqual(prompts, [])
@@ -280,6 +280,32 @@ class SettingsTests(unittest.TestCase):
         auto_switch.disable(path)
         self.assertEqual(json.loads(path.read_text()), {})
 
+    def test_damaged_settings_file_is_named_and_left_alone(self):
+        self.path.write_text('{"model": "opus",}')
+        for action in (lambda: auto_switch.enable("/data", self.path), lambda: auto_switch.disable(self.path)):
+            with self.assertRaisesRegex(live.LiveError, "not valid JSON") as caught:
+                action()
+            self.assertIn(str(self.path), str(caught.exception))
+        self.assertEqual(self.path.read_text(), '{"model": "opus",}')
+        self.assertIn("not valid JSON", auto_switch.problem(self.path))
+
+    def test_status_says_when_the_hook_cannot_run(self):
+        folder = Path(self.tmp.name) / "my data"
+        folder.mkdir()
+        with patch("login_keyring.enabled", return_value=True):
+            auto_switch.enable(folder, self.path)
+        self.assertIsNone(auto_switch.problem(self.path))
+        value = json.loads(self.path.read_text())
+        self.path.write_text(json.dumps({**value, "disableAllHooks": True}))
+        self.assertIn("disableAllHooks", auto_switch.problem(self.path))
+        self.path.write_text(json.dumps(value))
+        folder.rmdir()
+        self.assertIn(f"{folder} no longer exists", auto_switch.problem(self.path))
+        shown = auto_switch.render_status({"enabled": True, "problem": auto_switch.problem(self.path), "settings": str(self.path),
+                                           "unattended_unlock": True, "worker_running": False, "pending_sessions": 0,
+                                           "recent_switches": 0, "last_switch": None, "last_result": None})
+        self.assertIn("! Not working: the hook cannot run", shown)
+
     def test_rejects_invalid_settings(self):
         self.path.write_text('{"hooks": {"StopFailure": {}}}')
         with self.assertRaises(live.LiveError):
@@ -307,7 +333,7 @@ class RecordTests(Base):
 
     def test_every_outcome_is_saved_for_the_status_command(self):
         cases = ({"verdict": True, "key": None}, "locked"), ({"verdict": None}, "check_failed"), ({"verdict": False}, "not_at_limit"), \
-            ({"verdict": True, "switch": live.LiveError("switch_refused", "Cannot verify a switchable login.")}, "no_candidate"), \
+            ({"verdict": True, "switch": live.LiveError("no_candidate", "Every other Claude subscription is at its limit.")}, "no_candidate"), \
             ({"verdict": True, "switch": live.LiveError("switch_refused", "Busy.")}, "switch_failed"), ({"verdict": True}, "switched"), \
             ({"verdict": False}, "resumed")
         with patch.object(auto_switch, "settings_path", return_value=self.root / "settings.json"):

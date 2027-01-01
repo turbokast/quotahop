@@ -419,3 +419,25 @@ class SwitchTargetTests(unittest.TestCase):
             app.switch_target([rows[0], rows[2]], {}, email, None)
         with self.assertRaisesRegex(app.UsageError, 'No saved subscription'):
             app.switch_target(rows, {}, 'nobody@example.test', None)
+
+    def test_messages_break_between_words_on_a_terminal_only(self):
+        from unittest.mock import MagicMock
+        text = ("Captured sam@example.test. Source credentials unchanged; see /home/sam/a-rather-long-folder/settings.json for it.\n"
+                "  sam@example.test · Team Premium: ready · renewal due in a few hours from now")
+        terminal, pipe = MagicMock(), MagicMock()
+        terminal.isatty.return_value, pipe.isatty.return_value = True, False
+        self.assertEqual(app.fit_terminal(text, pipe), text)
+        with patch.dict(os.environ, {"COLUMNS": "50"}):
+            shown = app.fit_terminal(text, terminal)
+        self.assertEqual(shown.split(), text.split())
+        self.assertTrue(all(len(line) <= 50 for line in shown.split("\n")))
+
+    def test_command_works_through_a_link_from_another_folder(self):
+        import subprocess
+        import tempfile
+        root = Path(app.__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "quotahop").symlink_to(root / "quotahop")
+            shown = subprocess.run([str(Path(folder) / "quotahop"), "--help"], cwd=folder, capture_output=True, text=True, timeout=30)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("--switch-next", shown.stdout)

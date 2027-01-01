@@ -52,6 +52,12 @@ Setup creates private `.usage-data/` storage and a template of two Max 20× and
 five Team Premium rows. It makes no network requests and preserves existing
 configuration. Capture accounts into those slots, remove unused rows, or add more.
 
+Messages and the examples in the guides say `quotahop`. To use that name from any folder:
+
+```sh
+mkdir -p ~/.local/bin && ln -s "$PWD/quotahop" ~/.local/bin/quotahop
+```
+
 While the account you want is already signed in through its normal CLI:
 
 ```sh

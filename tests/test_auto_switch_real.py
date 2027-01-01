@@ -113,8 +113,25 @@ class RealSwitchTests(unittest.TestCase):
 
     def test_every_login_at_its_limit_changes_nothing(self):
         self.used[self.b['accessToken']] = 100
-        self.assertEqual(self.stop_and_run()['outcome'], 'no_candidate')
+        result = self.stop_and_run()
+        self.assertEqual(result['outcome'], 'no_candidate')
         self.assert_still_on_a()
+        self.assertIn('Every other Claude subscription is at its limit. First to reset: ', result['message'])
+        # The login that hit its limit is read once, then reused for the message.
+        self.assertEqual(sorted(self.asked), sorted([self.a['accessToken'], self.b['accessToken']]))
+
+    def test_the_login_in_use_is_named_when_it_resets_first(self):
+        self.used[self.b['accessToken']] = 100
+        soon = (app.dt.datetime.now(app.UTC) + app.dt.timedelta(minutes=49, seconds=30)).isoformat()
+
+        def request(method, url, token, account_id=None):
+            value = usage(100)
+            if token == self.a['accessToken']:
+                value['five_hour']['resets_at'] = soon
+            return value
+        with patch.object(live.UsageClient, 'request', side_effect=request):
+            message = self.stop_and_run()['message']
+        self.assertRegex(message, r'First to reset: a@example\.test · .+ in 49m')
 
     def test_login_quotahop_does_not_know_is_left_alone(self):
         stranger = oauth('c', 1)

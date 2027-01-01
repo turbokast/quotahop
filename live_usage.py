@@ -390,7 +390,7 @@ def capture(store, ident, source, provider="claude", muse_team=None, *, named=Fa
         if newly_created:
             remember_unlock(store, envelope, key)
         if selected is not None:
-            return {"account_id": ident, "account_name": selected["name"], "expires_at": entry.get("expires_at")}
+            return {"account_id": ident, "account_name": selected["name"], "plan": selected["plan"], "expires_at": entry.get("expires_at")}
         return entry.get("expires_at")
     finally:
         fcntl.flock(store.fd, fcntl.LOCK_UN)

@@ -309,8 +309,7 @@ def process(store, accounts, batch, state, *, interactive, clock, notify, switch
         result = (switcher or claude_switch.switch)(store, accounts, automatic=True, vault_key=key,
                                                     exclude={current["id"]})
     except live.LiveError as exc:
-        exhausted = str(exc).startswith("Cannot verify a switchable")
-        outcome = "no_candidate" if exhausted else "switch_failed"
+        outcome = "no_candidate" if exc.code == "no_candidate" else "switch_failed"
         message = f"A session hit its usage limit; automatic switch not made: {exc}"
         record(state, outcome, message, now)
         (notify or desktop_notify)(message)
@@ -340,11 +339,15 @@ def finish(state, batch, outcome, label, now, notify, *, already):
         state["nudges"].setdefault(session, []).append(now)
     skipped = len(batch) - len(allowed)
     head = (f"Switched Claude Code to {label}." if outcome == "switched" else f"Claude Code is on {label}.")
-    parts = [head, f"Asked {len(resumed)} stopped session(s) to resume."]
+    def sessions(count, one, many):
+        return f"{count} session {one}" if count == 1 else f"{count} sessions {many}"
+    parts = [head]
+    if resumed:
+        parts.append(f"Asked {len(resumed)} stopped session{'' if len(resumed) == 1 else 's'} to resume.")
     if unreachable:
-        parts.append(f"{len(unreachable)} session(s) are not in Herdr: type 'continue' in them to resume.")
+        parts.append(f"{sessions(len(unreachable), 'is', 'are')} not in Herdr: type 'continue' there to resume.")
     if skipped:
-        parts.append(f"{skipped} session(s) were not prompted again (already asked {MAX_NUDGES} times recently).")
+        parts.append(f"{sessions(skipped, 'was', 'were')} not prompted again (already asked {MAX_NUDGES} times recently).")
     message = " ".join(parts)
     record(state, outcome, message, now)
     if unreachable or skipped or outcome == "switched":
@@ -427,7 +430,11 @@ def _read_settings(path):
         raw = path.read_bytes()
     except FileNotFoundError:
         return None, {}
-    value = live.json_object(raw) if raw.strip() else {}
+    try:
+        value = live.json_object(raw) if raw.strip() else {}
+    except live.LiveError:
+        raise live.LiveError("settings_invalid", f"Claude Code's settings file is not valid JSON, so nothing was changed: {path}. "
+                                                 "Correct the file, then try again.") from None
     return raw, value
 
 
@@ -479,6 +486,34 @@ def installed(path=None):
     return any(_ours(h) for g in groups or [] if isinstance(g, dict) for h in g.get("hooks") or [])
 
 
+def problem(path=None):
+    """Why the hook cannot be trusted to run, or None."""
+    try:
+        _, value = _read_settings(path or settings_path())
+    except live.LiveError:
+        return "the settings file is not valid JSON, so Claude Code may ignore the hook. Correct the file"
+    except OSError:
+        return "the settings file cannot be read"
+    hooks = value.get("hooks") if isinstance(value.get("hooks"), dict) else {}
+    groups = hooks.get(HOOK_EVENT) if isinstance(hooks.get(HOOK_EVENT), list) else []
+    commands = [h["command"] for g in groups if isinstance(g, dict) and isinstance(g.get("hooks"), list)
+                for h in g["hooks"] if _ours(h)]
+    if not commands:
+        return None
+    if value.get("disableAllHooks"):
+        return "disableAllHooks is set in these settings, so the hook does not run"
+    for command in commands:
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            words = []
+        # Our own command is absolute: PYTHON -B SCRIPT --data-dir DIR --auto-switch hook
+        missing = next((w for w in words if w.startswith("/") and not os.path.exists(w)), None)
+        if missing:
+            return f"the hook cannot run, {missing} no longer exists. Run --auto-switch enable again"
+    return None
+
+
 def enable(data_dir, path=None):
     path = path or settings_path()
     before, value = _read_settings(path)
@@ -523,7 +558,7 @@ def status(store):
     with queue_lock(store):
         state = load(store)
     path = settings_path()
-    return {"enabled": installed(path), "settings": str(path), "unattended_unlock": login_keyring.enabled(),
+    return {"enabled": installed(path), "problem": problem(path), "settings": str(path), "unattended_unlock": login_keyring.enabled(),
             "worker_running": worker_running(store), "pending_sessions": len(state["pending"]),
             "recent_switches": len([t for t in state["switches"] if time.time() - t < SWITCH_WINDOW]),
             "last_switch": state["last_switch"], "last_result": state["last_result"]}
@@ -534,10 +569,12 @@ def render_status(result):
 
     def when(value):
         return dt.datetime.fromtimestamp(value).astimezone().strftime("%Y-%m-%d %H:%M") if isinstance(value, (int, float)) else "—"
-    lines = [f"Automatic switching: {'enabled' if result['enabled'] else 'disabled'} ({result['settings']})",
+    lines = [f"Automatic switching: {'enabled' if result['enabled'] else 'unknown' if result.get('problem') else 'disabled'} ({result['settings']})",
              f"Unattended unlock (login keyring): {'yes' if result['unattended_unlock'] else 'no — only within five minutes of an unlock'}",
              f"Worker running: {'yes' if result['worker_running'] else 'no'} · stopped sessions waiting: {result['pending_sessions']}",
              f"Automatic switches in the last {SWITCH_WINDOW // 60} min: {result['recent_switches']} of {MAX_SWITCHES}"]
+    if result.get("problem"):
+        lines.insert(1, f"! Not working: {result['problem']}.")
     if result["last_switch"]:
         lines.append(f"Last switch: {when(result['last_switch'].get('at'))} to {result['last_switch'].get('account', '—')}")
     if result["last_result"]:

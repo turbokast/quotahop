@@ -4,9 +4,10 @@ import sys
 import os
 from pathlib import Path
 
-venv_python = Path(__file__).absolute().parent / ".venv/bin/python"
+# resolve(): a link to this file, e.g. in ~/.local/bin, still finds its .venv.
+venv_python = Path(__file__).resolve().parent / ".venv/bin/python"
 if venv_python.exists() and sys.prefix != str(venv_python.parent.parent):
-    os.execv(str(venv_python), [str(venv_python), "-B", str(Path(__file__).absolute()), *sys.argv[1:]])
+    os.execv(str(venv_python), [str(venv_python), "-B", str(Path(__file__).resolve()), *sys.argv[1:]])
 
 sys.dont_write_bytecode = True
 from claude_usage import main

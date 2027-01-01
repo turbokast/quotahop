@@ -729,6 +729,35 @@ def wrap_cells(text, width):
     return result + [line]
 
 
+def fit_terminal(text, stream=None):
+    """Wrap prose at spaces for a terminal; piped output is never changed.
+
+    Long words (paths, emails) stay whole so they can be copied."""
+    import textwrap
+    stream = stream or sys.stdout
+    if not stream.isatty():
+        return text
+    width = max(20, shutil.get_terminal_size((100, 24)).columns)
+    lines = text.split("\n")
+    result = []
+    for line in lines:
+        if display_width(line) <= width:
+            result.append(line)
+            continue
+        indent = line[:len(line) - len(line.lstrip())]
+        result.append(textwrap.fill(line.strip(), width, initial_indent=indent,
+                                    subsequent_indent=indent + ("  " if len(lines) > 1 else ""),
+                                    break_long_words=False, break_on_hyphens=False))
+    return "\n".join(result)
+
+
+def first_reset(rows, now):
+    """(row, seconds) for the exhausted subscription that is usable again soonest, or None."""
+    waits = [(rank[1], index) for index, row in enumerate(rows)
+             if (rank := recommendation(row, now))[0] == 2 and rank[1] != float("inf")]
+    return (rows[min(waits)[1]], min(waits)[0]) if waits else None
+
+
 def render(data, now, *, verbose=False, color=False, width=None, ranked=False):
     width = max(12, width if width is not None else shutil.get_terminal_size((100, 24)).columns)
     def paint(text, code):
@@ -896,6 +925,7 @@ def render(data, now, *, verbose=False, color=False, width=None, ranked=False):
             'Selection follows CLI files; already-running sessions may use another login.', width))
     if not verbose:
         return "\n".join(lines)
+    table, lines = lines, []
     if data.get("credential_sync"):
         lines += ["", data["credential_sync"]["limitation"]]
         for note in data["credential_sync"]["notes"]:
@@ -943,11 +973,14 @@ def render(data, now, *, verbose=False, color=False, width=None, ranked=False):
             enabled = {True: "enabled", False: "disabled", None: "unknown"}[extra["is_enabled"]]
             used = "—" if extra["used_credits"] is None else f"{extra['used_credits']:g}"
             limit = "—" if extra["monthly_limit"] is None else f"{extra['monthly_limit']:g}"
+            if extra["is_enabled"] is False and extra["utilization"] is None and used == limit == "—":
+                lines.append("  Extra usage: disabled")
+                continue
             lines.append(f"  Extra usage: {enabled}; {percent(extra['utilization'])}; "
                          f"{used} / {limit} raw credit units (currency/unit scale unverified)")
     if any(row["status"] == "snapshot" for row in data["accounts"]):
         lines.append("\nSnapshots are historical observations. Elapsed resets do not imply 0% current usage.")
-    return "\n".join(lines)
+    return "\n".join(table) + "\n" + fit_terminal("\n".join(lines))
 
 
 class AlphabeticalHelpFormatter(argparse.RawDescriptionHelpFormatter):
@@ -1067,7 +1100,7 @@ def capture_account(store, accounts, selector, plan, args):
         return captured, "Meta portal session and selected team saved in encrypted vault. Only portal GETs were performed; no CLI authentication, refresh, or inference."
     if args.muse_team:
         raise UsageError("--muse-team requires a Muse Code account.")
-    print(live_usage.CODEX_NOTICE if provider == "codex" else live_usage.NOTICE, file=sys.stderr)
+    print(fit_terminal(live_usage.CODEX_NOTICE if provider == "codex" else live_usage.NOTICE, sys.stderr), file=sys.stderr)
     captured = live_usage.capture(store, target, (args.credential_file or live_usage.default_source(provider)).expanduser(),
                                   provider, named=True, plan=plan, name=args.name)
     return captured, "Access token captured into encrypted vault. Source credentials unchanged; no login, network request, or refresh performed."
@@ -1221,13 +1254,13 @@ Full guide: https://github.com/turbokast/quotahop/blob/main/USAGE.md
             with Store(args.data_dir) as store:
                 validate_accounts(store.read("accounts.json"))
             result = auto_switch.enable(args.data_dir) if args.auto_switch == "enable" else auto_switch.disable()
-            print(json.dumps(result, ensure_ascii=False) if args.json else result["message"])
+            print(json.dumps(result, ensure_ascii=False) if args.json else fit_terminal(result["message"]))
             return 0
         with Store(args.data_dir, create=args.setup, maintenance=args.change_password) as store:
             if args.change_password:
                 import vault_password
                 result = vault_password.change(store, args.data_dir)
-                print(json.dumps(result) if args.json else result["message"])
+                print(json.dumps(result) if args.json else fit_terminal(result["message"]))
                 return 1 if result.get("background_error") else 0
             if args.lock:
                 import auth_renewal
@@ -1241,7 +1274,7 @@ Full guide: https://github.com/turbokast/quotahop/blob/main/USAGE.md
                 import login_keyring
                 if login_keyring.enabled():
                     message += " Autostart is still enabled: the login keyring keeps the key. Use --background disable-autostart to remove it."
-                print(json.dumps({"message": message}) if args.json else message)
+                print(json.dumps({"message": message}) if args.json else fit_terminal(message))
                 return 0
             if args.setup:
                 try:
@@ -1250,7 +1283,7 @@ Full guide: https://github.com/turbokast/quotahop/blob/main/USAGE.md
                     # Idempotent setup validates existing data without changing it.
                     validate_accounts(store.read("accounts.json"))
                 message = "Seven-account template ready (existing config preserved). Use --capture EMAIL (or --capture claude) for each account while it is current."
-                print(json.dumps({"message": message, "live": False}) if args.json else message)
+                print(json.dumps({"message": message, "live": False}) if args.json else fit_terminal(message))
                 return 0
             accounts = validate_accounts(store.read("accounts.json"))
             import account_picker
@@ -1278,23 +1311,23 @@ Full guide: https://github.com/turbokast/quotahop/blob/main/USAGE.md
                 else:
                     result = account_picker.run(lambda sel, plan: auth_renewal.forget(store, accounts, sel, plan or args.plan),
                                                 args.auth_forget)
-                print(json.dumps(result, ensure_ascii=False) if args.json else auth_renewal.render_status(result))
+                print(json.dumps(result, ensure_ascii=False) if args.json else fit_terminal(auth_renewal.render_status(result)))
                 return 1 if result.get("background_error") else 0
             if args.auto_switch:
                 import auto_switch
                 if args.auto_switch == "status":
                     result = auto_switch.status(store)
-                    print(json.dumps(result, ensure_ascii=False) if args.json else auto_switch.render_status(result))
+                    print(json.dumps(result, ensure_ascii=False) if args.json else fit_terminal(auto_switch.render_status(result)))
                     return 0
                 worker = args.auto_switch == "worker"
                 result = auto_switch.run(store, accounts, interactive=not worker,
                                          settle=auto_switch.SETTLE_SECONDS if worker else 0)
-                print(json.dumps(result, ensure_ascii=False) if args.json else result["message"])
+                print(json.dumps(result, ensure_ascii=False) if args.json else fit_terminal(result["message"]))
                 return 0 if result["outcome"] in ("idle", "switched", "resumed", "not_at_limit", "busy") else 1
             if args.switch is not None or args.undo_switch or args.switch_next:
                 import claude_switch
                 if not args.json:
-                    print(claude_switch.NOTICE, file=sys.stderr)
+                    print(fit_terminal(claude_switch.NOTICE, sys.stderr), file=sys.stderr)
                 if args.switch is not None:
                     # Resolve the email first so a picker never runs under the switch's locks.
                     entries = account_identity.for_report(live_usage.load_vault(store))
@@ -1308,17 +1341,17 @@ Full guide: https://github.com/turbokast/quotahop/blob/main/USAGE.md
                                               automatic=args.switch_next, jobs=args.jobs)
                 result["interface_notice"] = claude_switch.NOTICE
                 label = result["account_name"] + (" · " + PLANS[result["plan"]] if "plan" in result else "")
-                print(json.dumps(result, ensure_ascii=False) if args.json else f"{label}: {result['message']}")
+                print(json.dumps(result, ensure_ascii=False) if args.json else fit_terminal(f"{label}: {result['message']}"))
                 return 0
             if args.remove is not None:
                 removed = account_picker.run(lambda sel, plan: live_usage.remove_account(
                     store, sel, plan=plan or args.plan, verbose=args.verbose and not args.json), args.remove)
                 message = f"Removed {removed['name']} · {PLANS[removed['plan']]} from this tool, including any saved token and snapshot."
-                print(json.dumps({"message": message, "account_id": removed["id"]}) if args.json else message)
+                print(json.dumps({"message": message, "account_id": removed["id"]}) if args.json else fit_terminal(message))
                 return 0
             if args.add is not None:
                 result = account_picker.run(lambda email, plan: add_account(store, accounts, email, plan or args.plan, args.name), args.add)
-                print(json.dumps(result) if args.json else result["message"])
+                print(json.dumps(result) if args.json else fit_terminal(result["message"]))
                 return 0
             if args.capture is not None:
                 clean_text(args.capture)
@@ -1326,7 +1359,7 @@ Full guide: https://github.com/turbokast/quotahop/blob/main/USAGE.md
                 captured, message = account_picker.run(lambda sel, plan: capture_account(
                     store, accounts, sel, plan or args.plan, args), args.capture)
                 result = {"message": message, **captured}
-                print(json.dumps(result) if args.json else f"Captured {captured['account_name']}. {message}")
+                print(json.dumps(result) if args.json else fit_terminal(f"Captured {captured['account_name']} · {PLANS[captured['plan']]}. {message}"))
                 return 0
             if args.import_id is not None or args.import_muse is not None:
                 ident = account_picker.run(lambda sel, plan: account_picker.match(
@@ -1338,7 +1371,7 @@ Full guide: https://github.com/turbokast/quotahop/blob/main/USAGE.md
                 value = muse_snapshot(raw) if args.import_muse else validate_snapshot(raw)
                 store.write(ident + ".json", value, replace=True)
                 message = "Manual snapshot saved. It is not a live usage check."
-                print(json.dumps({"message": message, "live": False}) if args.json else message)
+                print(json.dumps({"message": message, "live": False}) if args.json else fit_terminal(message))
                 return 0
             refresh_notes = None
             if args.refresh:
@@ -1376,7 +1409,7 @@ Full guide: https://github.com/turbokast/quotahop/blob/main/USAGE.md
         if args is not None and args.json:
             print(json.dumps({"error": message, "live": False}))
         else:
-            print("quotahop: " + message, file=sys.stderr)
+            print(fit_terminal("quotahop: " + message, sys.stderr), file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130

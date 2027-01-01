@@ -110,13 +110,9 @@ def fetch(store, ident, entry, seen, *, fresh=False):
             until = app.number(saved.get("retry_at"))
             if until and until > now:
                 raise live.LiveError("rate_limited", "Usage endpoint cooldown after HTTP 429; no request made. Subscription quota is unknown, not exhausted.", retry_after=until - now)
-            checked = saved.get("checked_at")
-            if checked and not fresh and 0 <= now - app.timestamp(checked).timestamp() < TTL:
-                usage = validate_usage(saved.get("usage"))
-                # Never reuse a window across its reset boundary.
-                windows = [usage[k] for k in ("five_hour", "seven_day")]
-                if all(not w["resets_at"] or app.timestamp(w["resets_at"]).timestamp() > now for w in windows):
-                    return usage, checked, True
+            reusable = None if fresh else recent_success(saved, now)
+            if reusable:
+                return *reusable, True
         try:
             raw = live.fetch(entry, set(), "claude")
             if not any(k in raw for k in ("five_hour", "seven_day", "extra_usage")):
@@ -132,6 +128,28 @@ def fetch(store, ident, entry, seen, *, fresh=False):
         checked = dt.datetime.now(app.UTC).isoformat()
         write(directory, name, {"binding": digest.hex(), "checked_at": checked, "usage": usage})
         return usage, checked, False
+
+
+def recent_success(saved, now):
+    """(usage, check time) of a success under a minute old, or None."""
+    import claude_usage as app
+    checked = saved.get("checked_at")
+    if not checked or not 0 <= now - app.timestamp(checked).timestamp() < TTL:
+        return None
+    usage = validate_usage(saved.get("usage"))
+    # Never reuse a window across its reset boundary.
+    windows = [usage[k] for k in ("five_hour", "seven_day")]
+    if any(w["resets_at"] and app.timestamp(w["resets_at"]).timestamp() <= now for w in windows):
+        return None
+    return usage, checked
+
+
+def peek(store, ident, entry):
+    """A recent success for this credential, or None. Never makes a request."""
+    digest = hashlib.sha256(entry["access_token"].encode()).hexdigest()
+    with locked(store, ident) as directory:
+        saved = read(directory, ident + ".json")
+    return recent_success(saved, time.time()) if saved.get("binding") == digest else None
 
 
 def validate_usage(value):

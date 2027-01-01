@@ -270,7 +270,10 @@ class RenderTests(unittest.TestCase):
         data = fixture()
         for row in data['accounts'][1:7]:
             row['usage']['five_hour']['utilization'] = 100
-        self.assertIn('At quota limit', '\n'.join(s for s, _ in panel.lines(data, 43, NOW)))
+            row['usage']['five_hour']['resets_at'] = (NOW + dt.timedelta(hours=4, minutes=26)).isoformat()
+        data['accounts'][2]['usage']['five_hour']['resets_at'] = (NOW + dt.timedelta(minutes=49)).isoformat()
+        for width in (32, 43):
+            self.assertIn('At quota limit · 49m\n', '\n'.join(s for s, _ in panel.lines(data, width, NOW)) + '\n')
 
     def test_recent_readings_refresh_at_expiry_without_tight_polling(self):
         data = fixture()

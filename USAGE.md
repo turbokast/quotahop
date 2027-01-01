@@ -621,7 +621,8 @@ A session that stops on the outgoing login within 15 minutes after a switch is
 just asked to resume. Safety caps: at most three automatic switches per 30
 minutes, and at most two resume prompts per session in that time. If every
 other subscription is exhausted or unverified, nothing changes and you are
-notified. `.usage-data/auto-switch.json` holds session IDs, times and account
+told which one resets first. `--auto-switch status` warns when the hook cannot
+run, for example after the QuotaHop folder was moved. `.usage-data/auto-switch.json` holds session IDs, times and account
 labels only, never credentials.
 
 ### File format, locks and failure handling

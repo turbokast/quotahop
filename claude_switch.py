@@ -344,11 +344,33 @@ def returned_to(accounts, entries, saved, backup):
     return holder
 
 
+def just_checked(store, accounts, entries, exclude):
+    """Rows for left-out logins read in the last minute, without a new request.
+
+    The login that just hit its limit may well be the first one to reset."""
+    import account_identity
+    import quota_cache
+    rows = []
+    for account in accounts:
+        entry = entries.get(account["id"])
+        if account["id"] not in exclude or not entry:
+            continue
+        try:
+            found = quota_cache.peek(store, account["id"], entry)
+        except (live.LiveError, OSError, ValueError, KeyError):
+            continue  # Only a detail of a message; the refusal matters more.
+        if found:
+            identity = account_identity.saved(entry)
+            rows.append({**account, "name": account_identity.label(identity) if identity else account["name"],
+                         "provider": "claude", "status": "recent", "live": True, "usage": found[0], "captured_at": found[1]})
+    return rows
+
+
 def recommended_account(store, accounts, entries, plan=None, jobs=4, exclude=frozenset(), states=None):
     """One live usage cycle; same ranking as the table, usable Claude rows only."""
     import datetime as dt
     from auth_renewal import last_minutes
-    from claude_usage import UTC, concurrent_report, recommendation, sort_report
+    from claude_usage import PLANS, UTC, concurrent_report, duration, first_reset, recommendation, sort_report
     states = states or {}
     if plan not in (None, "max_20x", "team_premium"):
         fail("Automatic switching supports Claude subscriptions only.")
@@ -383,7 +405,22 @@ def recommended_account(store, accounts, entries, plan=None, jobs=4, exclude=fro
         counts[error_label(row).lower() if row['status'] == 'error' else
                'at quota limit' if recommendation(row, now)[0] == 2 else 'usage or auth unverified'] += 1
     detail = ', '.join(f'{n} {label}' for label, n in counts.items() if n) or 'no configured Claude subscriptions'
-    fail(f"Cannot verify a switchable Claude subscription: {detail}. Failed checks do not mean quota is exhausted. Check --verbose for details. No Claude authentication changed.")
+    first = first_reset(data["accounts"] + just_checked(store, accounts, entries, exclude), now)
+    when = ""
+    if first:
+        row, wait = first
+        when = (f" First to reset: {row['name']} · {PLANS[row['plan']]} in {duration(wait)} "
+                f"({(now + dt.timedelta(seconds=wait)).astimezone():%d %b %H:%M}).")
+    counts = +counts
+    if exclude and not counts:
+        text = "no other Claude subscription is saved here." + when
+    elif set(counts) == {"at quota limit"}:
+        kind = PLANS[plan] if plan else "Claude"
+        text = f"every {'other ' if exclude else ''}{kind} subscription is at its limit.{when}"
+    else:
+        text = (f"cannot verify a switchable Claude subscription: {detail}. "
+                f"Failed checks do not mean quota is exhausted.{when} Check --verbose for details.")
+    raise live.LiveError("no_candidate", text[0].upper() + text[1:] + " No Claude authentication changed.")
 
 
 def switch(store, accounts, selector=None, plan=None, *, dry_run=False, undo=False, automatic=False, jobs=4,
