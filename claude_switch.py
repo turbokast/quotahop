@@ -361,10 +361,12 @@ def just_checked(store, accounts, entries, exclude):
         except (live.LiveError, UsageError, OSError, ValueError, KeyError):
             continue  # Only a detail of a message; the refusal matters more.
         if found:
-            # Under the headroom limit counts as used up here, as in the limit check.
-            used = {key: {**window, "utilization": 100} if key in ("five_hour", "seven_day")
-                    and window.get("utilization") is not None and 100 - window["utilization"] < MIN_HEADROOM else window
-                    for key, window in found[0].items()}
+            # With no window at 100%, one under the headroom limit is what stopped it.
+            used = dict(found[0])
+            windows = {key: used[key] for key in ("five_hour", "seven_day") if used[key].get("utilization") is not None}
+            if all(window["utilization"] < 100 for window in windows.values()):
+                used.update({key: {**window, "utilization": 100} for key, window in windows.items()
+                             if 100 - window["utilization"] < MIN_HEADROOM})
             identity = account_identity.saved(entry)
             rows.append({**account, "name": account_identity.label(identity) if identity else account["name"],
                          "provider": "claude", "status": "recent", "live": True, "usage": used, "captured_at": found[1]})

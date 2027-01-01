@@ -135,13 +135,16 @@ class RealSwitchTests(unittest.TestCase):
 
     def test_first_to_reset_counts_a_nearly_empty_login_and_admits_an_unknown_time(self):
         soon = (app.dt.datetime.now(app.UTC) + app.dt.timedelta(minutes=10, seconds=30)).isoformat()
-        for left, reset, expected in ((96, soon, r'First to reset: a@example\.test · .+ in 10m'), (100, None, r'at its limit\. No Claude')):
+        for left, week, reset, expected in ((96, 20, soon, r'First to reset: a@example\.test · .+ in 10m'),
+                                            (100, 97, soon, r'First to reset: a@example\.test · .+ in 10m'),
+                                            (100, 20, None, r'at its limit\. No Claude')):
             def request(method, url, token, account_id=None):
                 value = usage(100)
                 if token == self.a['accessToken']:
                     value['five_hour'] = {'utilization': left, 'resets_at': reset}
+                    value['seven_day']['utilization'] = week
                 return value
-            with self.subTest(left=left), patch.object(live.UsageClient, 'request', side_effect=request):
+            with self.subTest(left=left, week=week), patch.object(live.UsageClient, 'request', side_effect=request):
                 self.assertRegex(self.stop_and_run()['message'], expected)
 
     def test_login_quotahop_does_not_know_is_left_alone(self):
